@@ -379,8 +379,16 @@ impl EmbeddedMeshEngine {
                     }
                 }
             }
-            if peers_to_use.is_empty() {
-                peers_to_use.push("udp://47.108.88.34:11010".to_string());
+            if peers_to_use.is_empty()
+                && let Some(default_relay) = option_env!("REMOTO_DEFAULT_RELAY")
+                && !default_relay.trim().is_empty()
+            {
+                let s = default_relay.trim();
+                if s.contains("://") {
+                    peers_to_use.push(s.to_string());
+                } else {
+                    peers_to_use.push(format!("udp://{s}"));
+                }
             }
 
             // Security hardening:
@@ -401,10 +409,12 @@ impl EmbeddedMeshEngine {
                 .arg("--network-name")
                 .arg(&net_name)
                 .arg("--network-secret")
-                .arg(&net_secret)
-                .arg("--peers");
-            for p in &peers_to_use {
-                cmd.arg(p);
+                .arg(&net_secret);
+            if !peers_to_use.is_empty() {
+                cmd.arg("--peers");
+                for p in &peers_to_use {
+                    cmd.arg(p);
+                }
             }
             cmd.arg("--socks5")
                 .arg(socks5_port.to_string())

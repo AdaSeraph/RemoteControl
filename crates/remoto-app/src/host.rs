@@ -364,29 +364,25 @@ async fn handle_authenticated_session(
         s.privacy_blank = true;
     }
 
-    // Apply client's link budget BEFORE creating encoder so opening frames never burst beyond server capacity.
+    // Apply client's link budget BEFORE creating encoder so opening frames never burst beyond smoltcp/relay capacity.
     if is_relay {
-        // Support high-bandwidth relay servers (e.g., 200Mbps peak cloud servers) up to 60Mbps / 120fps,
-        // while letting client-side RTT-gradient ABR brake immediately during peak-hour throttling.
-        let cap_bps = client_hello.max_bitrate_bps.clamp(350_000, 60_000_000);
+        // Keep relay startup bounded to smoltcp-friendly throughput (max 20Mbps / 60fps);
+        // bursting 60Mbps into userspace smoltcp stalls TCP writes and drops FPS to 3fps!
+        let cap_bps = client_hello.max_bitrate_bps.clamp(350_000, 20_000_000);
         initial_config.bitrate_bps_override = Some(cap_bps);
         initial_config.bitrate_mbps = (cap_bps / 1_000_000).max(1);
-        initial_config.fps = initial_config.fps.min(client_hello.max_fps.clamp(20, 120));
-        // Only downscale resolution when relay budget is genuinely constrained; allow native 2K/4K on high-speed relays!
-        if cap_bps <= 1_500_000 {
-            if initial_config.width > 1280 || initial_config.width == 0 {
-                initial_config.width = 1280;
-            }
-            if initial_config.height > 720 || initial_config.height == 0 {
-                initial_config.height = 720;
-            }
-        } else if cap_bps <= 6_000_000 {
-            if initial_config.width > 1920 || initial_config.width == 0 {
-                initial_config.width = 1920;
-            }
-            if initial_config.height > 1080 || initial_config.height == 0 {
-                initial_config.height = 1080;
-            }
+        initial_config.fps = initial_config.fps.min(client_hello.max_fps.clamp(20, 60));
+        // Cap initial resolution to 1080p on relay (720p if <= 1.2Mbps) so opening IDR frames never stall smoltcp.
+        let (max_w, max_h) = if cap_bps <= 1_200_000 {
+            (1280, 720)
+        } else {
+            (1920, 1080)
+        };
+        if initial_config.width > max_w || initial_config.width == 0 {
+            initial_config.width = max_w;
+        }
+        if initial_config.height > max_h || initial_config.height == 0 {
+            initial_config.height = max_h;
         }
     } else if client_hello.max_bitrate_bps > 0
         && client_hello.max_bitrate_bps < initial_config.bitrate_bps()
@@ -396,12 +392,11 @@ async fn handle_authenticated_session(
         initial_config.fps = initial_config.fps.min(client_hello.max_fps.max(24));
     }
 
-    // Balance kernel TCP send buffer (SO_SNDBUF):
-    // 128KB on high-speed relay sustains ~40-60Mbps at 20-30ms RTT while still capping queue bloat;
-    // 512KB on P2P/LAN unlocks full 80Mbps+ bursts.
+    // Keep kernel TCP send buffer tight (32KB) on relay so smoltcp never builds up multi-frame queue bloat (which causes 3FPS stalls),
+    // while still sustaining 10-20Mbps on clean links! P2P/LAN uses 256KB.
     {
         let sock_ref = SockRef::from(authed.stream_ref());
-        let snd_buf = if is_relay { 128 * 1024 } else { 512 * 1024 };
+        let snd_buf = if is_relay { 32 * 1024 } else { 256 * 1024 };
         let _ = sock_ref.set_send_buffer_size(snd_buf);
     }
 

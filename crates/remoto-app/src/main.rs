@@ -2229,8 +2229,22 @@ impl RemotoApp {
                                         egui::TextEdit::singleline(
                                             &mut self.cfg.custom_relay_server,
                                         )
-                                        .hint_text("例如：123.45.67.89:11010")
-                                        .desired_width(360.0)
+                                        .hint_text("服务器地址，如 123.45.67.89:11010")
+                                        .desired_width(250.0)
+                                        .margin(Vec2::new(10.0, 7.0)),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.cfg.relay_server_key,
+                                        )
+                                        .password(true)
+                                        .hint_text("服务器密钥 Key（防白嫖鉴权）")
+                                        .desired_width(190.0)
                                         .margin(Vec2::new(10.0, 7.0)),
                                     )
                                     .changed()
@@ -2248,6 +2262,12 @@ impl RemotoApp {
                                     restart = true;
                                 }
                             });
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("类似 RustDesk 的服务器 Key：服务端启用密钥白名单后，客户端必须填写一致的 Key 才能连接该中继服务器。")
+                                    .size(11.5)
+                                    .color(theme::text_muted()),
+                            );
                         });
                     });
                     ui.add_space(10.0);

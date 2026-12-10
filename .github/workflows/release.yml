@@ -72,6 +72,9 @@ jobs:
         shell: pwsh
         env:
           REMOTO_BUILD_VERSION: ${{ env.APP_VERSION }}
+          REMOTO_DEFAULT_RELAY: ${{ secrets.REMOTO_DEFAULT_RELAY }}
+          REMOTO_DEFAULT_RELAY_KEY: ${{ secrets.REMOTO_DEFAULT_RELAY_KEY }}
+          REMOTO_DEFAULT_UPDATE_URL: ${{ secrets.REMOTO_DEFAULT_UPDATE_URL }}
         run: |
           cargo build --release -p remoto-app --target x86_64-pc-windows-msvc
 

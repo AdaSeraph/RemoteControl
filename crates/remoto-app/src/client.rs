@@ -152,13 +152,12 @@ impl AbrController {
             return Some((self.cur_bitrate_bps, self.cur_fps, 100));
         }
 
-        // Moderate congestion (> +28ms above baseline): multiplicative decrease + lock bottleneck ceiling!
-        // Protects against shared-peak cloud server throttling during evening peak hours.
-        if delta > 28.0 && self.last_adjust.elapsed() >= Duration::from_millis(600) {
+        // Moderate congestion (> +25ms above baseline): multiplicative decrease + lock bottleneck ceiling!
+        if delta > 25.0 && self.last_adjust.elapsed() >= Duration::from_millis(600) {
             self.good_since = None;
             let safe_cap = ((self.cur_bitrate_bps as f64 * 0.80) as u32).max(self.floor_bitrate_bps);
             self.learned_ceiling_bps = self.learned_ceiling_bps.min(safe_cap);
-            self.hold_until = now + Duration::from_secs(15);
+            self.hold_until = now + Duration::from_secs(18);
 
             let next_bps = ((self.cur_bitrate_bps as f64 * 0.70) as u32).max(self.floor_bitrate_bps);
             let next_fps = if next_bps >= 3_500_000 {
@@ -170,14 +169,12 @@ impl AbrController {
                 self.cur_bitrate_bps = next_bps;
                 self.cur_fps = next_fps;
                 self.last_adjust = now;
-                return Some((self.cur_bitrate_bps, self.cur_fps, 40));
+                return Some((self.cur_bitrate_bps, self.cur_fps, 50));
             }
             return None;
         }
 
-        // Clean link (< +12ms above baseline): ramp up aggressively using proportional steps
-        // (+20% per step, 500kbps..4Mbps) to squeeze 200Mbps peak servers within ~15-20s,
-        // while still respecting the 15s hold after peak-hour throttling.
+        // Clean link (< +12ms above baseline): smooth ramp-up without flooding smoltcp userspace TCP.
         if delta < 12.0 {
             let start = *self.good_since.get_or_insert(now);
             let effective_cap = if now >= self.hold_until {
@@ -185,21 +182,21 @@ impl AbrController {
             } else {
                 self.learned_ceiling_bps
             };
-            if now.duration_since(start) >= Duration::from_secs(2)
-                && self.last_adjust.elapsed() >= Duration::from_millis(1500)
+            if now.duration_since(start) >= Duration::from_secs(3)
+                && self.last_adjust.elapsed() >= Duration::from_millis(2500)
                 && self.cur_bitrate_bps < effective_cap
             {
-                let step = if self.ceiling_bitrate_bps >= 10_000_000 {
-                    ((self.cur_bitrate_bps as f64 * 0.20) as u32).clamp(500_000, 4_000_000)
+                let step = if self.ceiling_bitrate_bps > 20_000_000 {
+                    1_500_000 // P2P/LAN fast recovery
                 } else {
-                    250_000
+                    500_000 // Smooth +500kbps relay probe (prevents smoltcp retransmission storms)
                 };
                 let next_bps = self.cur_bitrate_bps.saturating_add(step).min(effective_cap);
-                let next_fps = if next_bps >= 12_000_000 {
+                let next_fps = if next_bps >= 6_000_000 {
                     self.ceiling_fps
-                } else if next_bps >= 3_500_000 {
+                } else if next_bps >= 1_800_000 {
                     60.min(self.ceiling_fps)
-                } else if next_bps >= 1_200_000 {
+                } else if next_bps >= 800_000 {
                     30.min(self.ceiling_fps)
                 } else {
                     24.min(self.ceiling_fps)
@@ -573,12 +570,12 @@ impl ClientController {
             };
 
             let initial_is_relay = used_mesh && relay_capped;
-            // High-bandwidth peak relay mode: start crisp at 6 Mbps / 60fps and let ABR probe up to 60 Mbps / 120fps,
-            // while braking immediately if the shared-peak server throttles during busy hours.
-            let relay_ceiling_bps = p2p_max_bitrate_bps.clamp(8_000_000, 60_000_000);
-            let relay_ceiling_fps = p2p_max_fps.clamp(60, 120);
+            // Balanced relay mode: start safely at 2.0 Mbps / 60fps (zero smoltcp stalls on 70ms+ RTT links!)
+            // and smoothly probe up to 20 Mbps / 60fps when the relay link has headroom.
+            let relay_ceiling_bps = p2p_max_bitrate_bps.clamp(4_000_000, 20_000_000);
+            let relay_ceiling_fps = p2p_max_fps.clamp(30, 60);
             let start_bps = if initial_is_relay {
-                6_000_000.min(relay_ceiling_bps)
+                2_000_000.min(relay_ceiling_bps)
             } else {
                 p2p_max_bitrate_bps.clamp(2_000_000, 80_000_000)
             };

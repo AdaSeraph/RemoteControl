@@ -41,16 +41,19 @@ pub struct AppConfig {
     /// UU-style Super Screen: collapse multi-monitor host to 1 screen on connect (default OFF to never blank physical monitors unexpectedly)
     #[serde(default)]
     pub super_screen_auto_single: bool,
-    /// Custom self-hosted or community EasyTier bootstrap/relay server URI (e.g. "tcp://1.2.3.4:11010")
+    /// Custom self-hosted or community EasyTier bootstrap/relay server URI (e.g. "1.2.3.4:11010" or "tcp://1.2.3.4:11010")
     #[serde(default)]
     pub custom_relay_server: String,
+    /// Relay Server Key (RustDesk-style server authentication key so unauthorized clients cannot freeload the relay)
+    #[serde(default)]
+    pub relay_server_key: String,
     /// Dark mode UI theme toggle
     #[serde(default)]
     pub dark_mode: bool,
     /// Host-side auto privacy curtain: automatically blank physical monitors when remotely controlled
     #[serde(default)]
     pub auto_privacy_on_controlled: bool,
-    /// Optional custom auto-update manifest URL (e.g. "http://47.108.88.34:18080/latest.json")
+    /// Optional custom auto-update manifest URL (e.g. "https://your-server.example/latest.json")
     #[serde(default)]
     pub update_manifest_url: String,
     /// Optional GitHub Personal Access Token for private repository auto-updates
@@ -84,10 +87,17 @@ impl Default for AppConfig {
             autostart: false,
             close_behavior: CloseBehavior::Ask,
             super_screen_auto_single: false,
-            custom_relay_server: "47.108.88.34:11010".to_string(),
+            custom_relay_server: option_env!("REMOTO_DEFAULT_RELAY")
+                .unwrap_or("")
+                .to_string(),
+            relay_server_key: option_env!("REMOTO_DEFAULT_RELAY_KEY")
+                .unwrap_or("")
+                .to_string(),
             dark_mode: false,
             auto_privacy_on_controlled: false,
-            update_manifest_url: String::new(),
+            update_manifest_url: option_env!("REMOTO_DEFAULT_UPDATE_URL")
+                .unwrap_or("")
+                .to_string(),
             update_github_token: String::new(),
             recent_connections: Vec::new(),
             favorite_connections: Vec::new(),
@@ -149,11 +159,22 @@ impl AppConfig {
         derive_hex(&format!("grp:{}", self.passphrase.trim()), 8)
     }
 
-    /// Per-passphrase isolated EasyTier mesh identity so strangers on the public relay
-    /// cannot join your virtual network or enumerate your devices.
+    /// Per-passphrase + per-relay-key isolated EasyTier mesh identity.
+    /// When `relay_server_key` is set, the network name carries a cryptographic `key_tag` prefix
+    /// (`rmctrl-<key_tag>-<pw_hash>`) that must match the server's `--relay-network-whitelist`,
+    /// preventing unauthorized clients from using the relay server (RustDesk-style server Key auth).
     pub fn mesh_identity(&self) -> (String, String) {
         let pw = self.passphrase.trim();
-        let net_name = format!("rmctrl-{}", derive_hex(&format!("et-net-v2:{pw}"), 16));
+        let rk = self.relay_server_key.trim();
+        let net_name = if rk.is_empty() {
+            format!("rmctrl-{}", derive_hex(&format!("et-net-v2:{pw}"), 16))
+        } else {
+            let key_tag = derive_hex(&format!("remoto-relay-key:{rk}"), 12);
+            format!(
+                "rmctrl-{key_tag}-{}",
+                derive_hex(&format!("et-net-v2:{pw}"), 16)
+            )
+        };
         let net_secret = derive_hex(&format!("et-sec-v2:{pw}"), 32);
         (net_name, net_secret)
     }

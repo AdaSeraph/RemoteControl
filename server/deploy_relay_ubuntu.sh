@@ -6,6 +6,10 @@ set -euo pipefail
 RELAY_PORT="${RELAY_PORT:-11010}"
 RELAY_NET_NAME="${RELAY_NET_NAME:-rmctrl-relay-hub}"
 RELAY_NET_SECRET="${RELAY_NET_SECRET:-$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)}"
+# RustDesk 风格服务器连接密钥（防白嫖）：客户端必须在「设置 -> 网络 -> 服务器密钥 Key」填写相同值才能中继！
+RELAY_KEY="${RELAY_KEY:-$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)}"
+KEY_TAG="$(printf 'remoto-relay-key:%s' "${RELAY_KEY}" | sha256sum | cut -c1-12)"
+RELAY_WHITELIST="rmctrl-${KEY_TAG}-*"
 # 设为 0 表示关闭每日流量熔断（适合 200M 轻量不限流套餐）；按量计费可设为 50/100 等 GB 数
 DAILY_TX_LIMIT_GB="${DAILY_TX_LIMIT_GB:-0}"
 # 整机总出向软整形上限（Mbps）：3~5人并发时由 cake/htb 在 185Mbps 内按 IP 均分，避免撞 200M 硬限丢包
@@ -121,7 +125,7 @@ ExecStart=${EASYTIER_BIN} \\
   --network-name "${RELAY_NET_NAME}" \\
   --network-secret "${RELAY_NET_SECRET}" \\
   --listeners "udp://0.0.0.0:${RELAY_PORT}" "udp://[::]:${RELAY_PORT}" "tcp://0.0.0.0:${RELAY_PORT}" \\
-  --relay-network-whitelist "rmctrl-*" \\
+  --relay-network-whitelist "${RELAY_WHITELIST}" \\
   --rpc-portal "127.0.0.1:15889" \\
   --multi-thread
 Restart=always
@@ -176,7 +180,8 @@ echo "==> [5/5] 部署摘要与状态验证..."
 echo "------------------------------------------------------------------"
 echo "✅ 2C2G 200Mbps 多人并发（3~5+人）极限配置完成！"
 echo "   - 监听端口: UDP/TCP ${RELAY_PORT} (IPv4 + IPv6 双栈)"
-echo "   - 中继白名单: rmctrl-*（拒绝外部野生网络白嫖）"
+echo "   - 🔑 服务器密钥 (客户端需填写此 Key): ${RELAY_KEY}"
+echo "   - 🛡️ 中继白名单: ${RELAY_WHITELIST}（无 Key 客户端一律拒绝中继，杜绝裸奔白嫖）"
 echo "   - 总带宽均分: cake triple-isolate / htb+fq_codel (${PEAK_RATE_MBIT}mbit，防撞 200M 丢包墙)"
 echo "   - 双核均衡: RPS/RFS 已开启（2核共担软中断）+ BBR + 16MB 缓冲"
 echo "   - 资源配额: CPUQuota=195% / MemoryMax=1400M / Nice=-10 / LimitNOFILE=1048576"
