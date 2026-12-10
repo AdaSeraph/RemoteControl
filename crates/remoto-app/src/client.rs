@@ -152,15 +152,20 @@ impl AbrController {
             return Some((self.cur_bitrate_bps, self.cur_fps, 100));
         }
 
-        // Moderate congestion (> +30ms above baseline): multiplicative decrease + lock bottleneck ceiling!
-        if delta > 30.0 && self.last_adjust.elapsed() >= Duration::from_millis(650) {
+        // Moderate congestion (> +28ms above baseline): multiplicative decrease + lock bottleneck ceiling!
+        // Protects against shared-peak cloud server throttling during evening peak hours.
+        if delta > 28.0 && self.last_adjust.elapsed() >= Duration::from_millis(600) {
             self.good_since = None;
-            let safe_cap = ((self.cur_bitrate_bps as f64 * 0.82) as u32).max(self.floor_bitrate_bps);
+            let safe_cap = ((self.cur_bitrate_bps as f64 * 0.80) as u32).max(self.floor_bitrate_bps);
             self.learned_ceiling_bps = self.learned_ceiling_bps.min(safe_cap);
-            self.hold_until = now + Duration::from_secs(20);
+            self.hold_until = now + Duration::from_secs(15);
 
-            let next_bps = ((self.cur_bitrate_bps as f64 * 0.72) as u32).max(self.floor_bitrate_bps);
-            let next_fps = self.cur_fps.min(30);
+            let next_bps = ((self.cur_bitrate_bps as f64 * 0.70) as u32).max(self.floor_bitrate_bps);
+            let next_fps = if next_bps >= 3_500_000 {
+                self.cur_fps.min(60)
+            } else {
+                self.cur_fps.min(30)
+            };
             if next_bps != self.cur_bitrate_bps || next_fps != self.cur_fps {
                 self.cur_bitrate_bps = next_bps;
                 self.cur_fps = next_fps;
@@ -170,28 +175,31 @@ impl AbrController {
             return None;
         }
 
-        // Clean link (< +15ms above baseline): recover smoothly toward learned_ceiling,
-        // and only probe above learned_ceiling after 20s stability hold!
-        if delta < 15.0 {
+        // Clean link (< +12ms above baseline): ramp up aggressively using proportional steps
+        // (+20% per step, 500kbps..4Mbps) to squeeze 200Mbps peak servers within ~15-20s,
+        // while still respecting the 15s hold after peak-hour throttling.
+        if delta < 12.0 {
             let start = *self.good_since.get_or_insert(now);
             let effective_cap = if now >= self.hold_until {
                 self.ceiling_bitrate_bps
             } else {
                 self.learned_ceiling_bps
             };
-            if now.duration_since(start) >= Duration::from_secs(4)
-                && self.last_adjust.elapsed() >= Duration::from_secs(3)
+            if now.duration_since(start) >= Duration::from_secs(2)
+                && self.last_adjust.elapsed() >= Duration::from_millis(1500)
                 && self.cur_bitrate_bps < effective_cap
             {
                 let step = if self.ceiling_bitrate_bps >= 10_000_000 {
-                    1_000_000
+                    ((self.cur_bitrate_bps as f64 * 0.20) as u32).clamp(500_000, 4_000_000)
                 } else {
-                    150_000 // Gentle +150kbps probe on relay to prevent hitting 1Mbps ceiling!
+                    250_000
                 };
                 let next_bps = self.cur_bitrate_bps.saturating_add(step).min(effective_cap);
-                let next_fps = if next_bps >= 2_800_000 {
+                let next_fps = if next_bps >= 12_000_000 {
                     self.ceiling_fps
-                } else if next_bps >= 600_000 {
+                } else if next_bps >= 3_500_000 {
+                    60.min(self.ceiling_fps)
+                } else if next_bps >= 1_200_000 {
                     30.min(self.ceiling_fps)
                 } else {
                     24.min(self.ceiling_fps)
@@ -565,15 +573,17 @@ impl ClientController {
             };
 
             let initial_is_relay = used_mesh && relay_capped;
-            // Send conservative link budget inside handshake (0.9 Mbps / 30fps / 720p on relay)
-            // so even 1Mbps cloud servers stay rock-steady at ~45ms from frame 0!
+            // High-bandwidth peak relay mode: start crisp at 6 Mbps / 60fps and let ABR probe up to 60 Mbps / 120fps,
+            // while braking immediately if the shared-peak server throttles during busy hours.
+            let relay_ceiling_bps = p2p_max_bitrate_bps.clamp(8_000_000, 60_000_000);
+            let relay_ceiling_fps = p2p_max_fps.clamp(60, 120);
             let start_bps = if initial_is_relay {
-                900_000
+                6_000_000.min(relay_ceiling_bps)
             } else {
                 p2p_max_bitrate_bps.clamp(2_000_000, 80_000_000)
             };
             let start_fps = if initial_is_relay {
-                30
+                60.min(relay_ceiling_fps)
             } else {
                 p2p_max_fps.clamp(30, 144)
             };
@@ -629,7 +639,10 @@ impl ClientController {
             if initial_is_relay {
                 Self::push_toast(
                     &toasts_slot,
-                    "当前走服务器中继，已开启 ABR 智能码控（2~4Mbps + Opus 低延迟音频）".into(),
+                    format!(
+                        "当前走高速中继（ABR 自动探测最高 {:.0}Mbps，高峰丢包自动急刹）",
+                        relay_ceiling_bps as f32 / 1_000_000.0
+                    ),
                 );
             }
             {
@@ -808,8 +821,6 @@ impl ClientController {
             });
 
             // Initialize ABR controller + 3-second dynamic relay/P2P link monitor
-            let relay_ceiling_bps = 4_000_000u32;
-            let relay_ceiling_fps = 60u32;
             let mut active_is_relay = initial_is_relay;
             let mut abr = AbrController::new(
                 start_bps,
