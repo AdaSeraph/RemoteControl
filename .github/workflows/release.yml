@@ -74,11 +74,12 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git clone -b ${{ env.FLUTTER_VERSION }} --depth 1 https://github.com/flutter/flutter.git C:\flutter
+          "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          C:\flutter\bin\flutter.bat --version
 
       - name: Compute version number
         shell: pwsh
@@ -131,6 +132,8 @@ jobs:
 
       - name: Generate flutter_rust_bridge
         shell: pwsh
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: |
           $ErrorActionPreference = "Stop"
           cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
@@ -138,12 +141,13 @@ jobs:
           cd rustdesk\flutter
           flutter pub get
           cd ..
-          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart
+          flutter_rust_bridge_codegen --llvm-path "C:\Program Files\LLVM" --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart
 
       - name: Build RustDesk + Flutter (Windows x64)
         shell: pwsh
         env:
           VCPKG_ROOT: C:\vcpkg
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: |
           $ErrorActionPreference = "Stop"
           cd rustdesk
