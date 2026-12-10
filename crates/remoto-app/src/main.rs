@@ -2419,13 +2419,8 @@ impl RemotoApp {
                         } else {
                             format!("{:.0}FPS", stats.live_fps)
                         };
-                        ui.label(
-                            RichText::new(format!("{link_tag}{fps_tag} · {:.1}ms", total_ms))
-                                .size(12.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .on_hover_text(format!(
+                        let hud_w = if stats.is_relay { 156.0 } else { 116.0 };
+                        let hud_hover = format!(
                             "主机: {}\n网络 RTT: {:.1}ms (基线 {:.1}ms · 排队 +{:.1}ms)\n编码: {:.1}ms | 解码: {:.1}ms\n实时码率: {:.2} Mbps (ABR 目标 {:.1} Mbps)",
                             stats.host_name,
                             stats.rtt_ms,
@@ -2435,7 +2430,25 @@ impl RemotoApp {
                             stats.client_decode_ms,
                             stats.live_bitrate_mbps,
                             stats.abr_target_mbps
-                        ));
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(hud_w, 20.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_min_width(hud_w);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{link_tag}{fps_tag} · {:.1}ms",
+                                        total_ms
+                                    ))
+                                    .size(12.0)
+                                    .monospace()
+                                    .strong()
+                                    .color(Color32::WHITE),
+                                )
+                                .on_hover_text(hud_hover);
+                            },
+                        );
 
                         if !stats.displays.is_empty() {
                             ui.separator();
@@ -2793,13 +2806,21 @@ impl RemotoApp {
                                 let total_ms = stats.rtt_ms
                                     + stats.host_encode_ms
                                     + stats.client_decode_ms;
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{:.0}FPS · {:.1}ms",
-                                        stats.live_fps, total_ms
-                                    ))
-                                    .size(11.5)
-                                    .color(Color32::WHITE),
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(108.0, 18.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_min_width(108.0);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{:.0}FPS · {:.1}ms",
+                                                stats.live_fps, total_ms
+                                            ))
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(Color32::WHITE),
+                                        );
+                                    },
                                 );
                                 if ui.small_button("展开顶栏").clicked() {
                                     self.topbar_collapsed = false;
