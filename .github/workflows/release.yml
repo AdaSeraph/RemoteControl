@@ -144,20 +144,21 @@ jobs:
             "release-out/latest.json"
           )
 
-          $exists = $true
-          try {
-            gh release view $tag | Out-Null
-          } catch {
-            $exists = $false
-          }
+          $ErrorActionPreference = "Continue"
+          gh release view $tag 2>$null | Out-Null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
 
           if ($exists) {
             gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             gh release edit $tag --title "RemotoControl $tag" --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
             gh release create $tag @assets `
               --target $commitSha `
               --title "RemotoControl $tag" `
               --notes $notes `
               --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
