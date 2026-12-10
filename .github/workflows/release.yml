@@ -91,7 +91,7 @@ jobs:
           } elseif ("${{ github.ref_type }}" -eq "tag") {
             $appVersion = "${{ github.ref_name }}".Trim().TrimStart("v", "V")
           } else {
-            $appVersion = "3.0.${{ github.run_number }}"
+            $appVersion = "3.1.${{ github.run_number }}"
           }
           $releaseTag = "v$appVersion"
           "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -163,31 +163,62 @@ jobs:
             Copy-Item "target/release/deps/dylib_virtual_display.dll" $rel -Force
           }
 
-      - name: Package release assets
+      - name: Package one-click EXE installer and latest.json
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $version = $env:APP_VERSION
           $tag = $env:RELEASE_TAG
+          $repo = "${{ github.repository }}"
           $outDir = "release-out"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          $bundleDir = "rustdesk/flutter/build/windows/x64/runner/Release"
-          $zipName = "RemotoControl-RustDesk-$tag-win64.zip"
-          $dstZip = Join-Path $outDir $zipName
-          Compress-Archive -Path "$bundleDir\*" -DestinationPath $dstZip -Force
+          # Compile single-file Windows x64 installer EXE with integrated service install
+          $exeBase = "RemotoControl-$tag-win64"
+          $exeName = "$exeBase.exe"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = (Get-Command iscc.exe).Source
+          }
+          & $iscc "/DAppVersion=$version" "/DOutputBaseFilename=$exeBase" "installer\remoto-setup.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          $dstExe = Join-Path $outDir $exeName
+          if (-not (Test-Path $dstExe)) {
+            throw "Installer EXE not found at $dstExe"
+          }
+
+          # Server relay assets (NOT .exe, so auto-updaters never confuse relay with client)
           $linuxRelayName = "udp-relay-$tag-linux-x64"
-          $winRelayName = "udp-relay-$tag-win64.exe"
+          $winRelayZipName = "udp-relay-$tag-win64.zip"
           Copy-Item "relay-out/udp-relay-linux-x64" (Join-Path $outDir $linuxRelayName) -Force
-          Copy-Item "target/x86_64-pc-windows-msvc/release/udp-relay.exe" (Join-Path $outDir $winRelayName) -Force
+          Compress-Archive -Path "target/x86_64-pc-windows-msvc/release/udp-relay.exe" -DestinationPath (Join-Path $outDir $winRelayZipName) -Force
 
+          $exeSha256 = (Get-FileHash -Path $dstExe -Algorithm SHA256).Hash.ToLowerInvariant()
           $lines = @()
-          foreach ($f in @($zipName, $linuxRelayName, $winRelayName)) {
+          foreach ($f in @($exeName, $linuxRelayName, $winRelayZipName)) {
             $h = (Get-FileHash -Path (Join-Path $outDir $f) -Algorithm SHA256).Hash.ToLowerInvariant()
             $lines += "$h  $f"
           }
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "SHA256SUMS.txt"), ($lines -join "`n") + "`n", $utf8NoBom)
+
+          # Generate latest.json for GitHub auto-update pointing strictly to the client installer EXE
+          $commitMsg = (git log -1 --pretty=%s)
+          $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$exeName"
+          $manifest = [ordered]@{
+            version      = $version
+            tag          = $tag
+            published_at = $publishedAt
+            notes        = $commitMsg
+            exe_name     = $exeName
+            download_url = $downloadUrl
+            sha256       = $exeSha256
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "latest.json"), $manifest, $utf8NoBom)
+          Write-Host "Generated latest.json:"
+          Write-Host $manifest
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -198,13 +229,14 @@ jobs:
           $tag = $env:RELEASE_TAG
           $commitSha = "${{ github.sha }}"
           $commitMsg = (git log -1 --pretty=%s)
-          $notes = "### RemotoControl (RustDesk Pure-UDP) $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Assets: Windows x64 portable bundle + Linux/Windows ``udp-relay``."
+          $notes = "### RemotoControl (UU-Style Pure-UDP) $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Windows x64 one-click EXE installer (auto-installs service, auto-bypasses VPN/TUN, CN/EN only).`n- Auto-update manifest: ``latest.json`` included."
 
           $assets = @(
-            "release-out/RemotoControl-RustDesk-$tag-win64.zip",
+            "release-out/RemotoControl-$tag-win64.exe",
             "release-out/udp-relay-$tag-linux-x64",
-            "release-out/udp-relay-$tag-win64.exe",
-            "release-out/SHA256SUMS.txt"
+            "release-out/udp-relay-$tag-win64.zip",
+            "release-out/SHA256SUMS.txt",
+            "release-out/latest.json"
           )
 
           $ErrorActionPreference = "Continue"

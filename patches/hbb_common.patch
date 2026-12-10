@@ -11,3 +11,331 @@ index 3a84920..3f6da85 100644
              keys::OPTION_ENABLE_FILE_COPY_PASTE => self.get_string(key, "Y", vec!["", "N"]),
              keys::OPTION_EDGE_SCROLL_EDGE_THICKNESS => self.get_num_string(key, 100, 20, 150),
              keys::OPTION_TRACKPAD_SPEED => self.get_num_string(key, 100, 10, 1000),
+diff --git a/src/lib.rs b/src/lib.rs
+index 5039545..0ed462f 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -19,6 +19,7 @@ pub mod proxy;
+ pub mod socket_client;
+ pub mod tcp;
+ pub mod udp;
++pub mod vpn_bypass;
+ pub use env_logger;
+ pub use log;
+ pub mod bytes_codec;
+diff --git a/src/tcp.rs b/src/tcp.rs
+index 25ed666..e12e473 100644
+--- a/src/tcp.rs
++++ b/src/tcp.rs
+@@ -129,7 +129,26 @@ impl FramedStream {
+                 crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4())
+             };
+             let result: ResultType<_> = async {
+-                let socket = new_socket(local, true)?;
++                let socket = if !remote_addr.ip().is_loopback() {
++                    let s = match local {
++                        std::net::SocketAddr::V4(..) => TcpSocket::new_v4()?,
++                        std::net::SocketAddr::V6(..) => TcpSocket::new_v6()?,
++                    };
++                    #[cfg(all(unix, not(target_os = "illumos")))]
++                    s.set_reuseport(true).ok();
++                    s.set_reuseaddr(true).ok();
++                    #[cfg(windows)]
++                    let bind_addr = {
++                        use std::os::windows::io::AsRawSocket;
++                        crate::vpn_bypass::apply_to_raw_socket(s.as_raw_socket() as usize, local)
++                    };
++                    #[cfg(not(windows))]
++                    let bind_addr = local;
++                    s.bind(bind_addr)?;
++                    s
++                } else {
++                    new_socket(local, true)?
++                };
+                 Ok(super::timeout(ms_timeout, socket.connect(remote_addr)).await??)
+             }
+             .await;
+diff --git a/src/udp.rs b/src/udp.rs
+index bda2cf6..1cfd229 100644
+--- a/src/udp.rs
++++ b/src/udp.rs
+@@ -73,6 +73,11 @@ fn new_socket(addr: SocketAddr, reuse: bool, buf_size: usize) -> Result<Socket,
+     if addr.is_ipv6() && addr.ip().is_unspecified() && addr.port() > 0 {
+         socket.set_only_v6(false).ok();
+     }
++    #[cfg(windows)]
++    let addr = {
++        use std::os::windows::io::AsRawSocket;
++        crate::vpn_bypass::apply_to_raw_socket(socket.as_raw_socket() as usize, addr)
++    };
+     socket.bind(&addr.into())?;
+     Ok(socket)
+ }
+diff --git a/src/vpn_bypass.rs b/src/vpn_bypass.rs
+new file mode 100644
+index 0000000..f6341f3
+--- /dev/null
++++ b/src/vpn_bypass.rs
+@@ -0,0 +1,262 @@
++//! Automatic physical-NIC binding on Windows to bypass active global VPN / TUN
++//! adapters (e.g. QuickQ, Clash TUN, v2rayN TUN, WireGuard, OpenVPN) without
++//! requiring administrator privileges or manual routing table edits.
++
++use std::net::{Ipv4Addr, SocketAddr};
++
++#[derive(Debug, Clone, Copy)]
++pub struct PhysicalNic {
++    pub index: u32,
++    pub ip: Ipv4Addr,
++}
++
++#[cfg(windows)]
++mod win {
++    use super::PhysicalNic;
++    use std::net::Ipv4Addr;
++    use std::sync::Mutex;
++    use std::time::{Duration, Instant};
++
++    const MIB_IF_TYPE_ETHERNET: u32 = 6;
++    const IF_TYPE_IEEE80211: u32 = 71;
++    const ERROR_BUFFER_OVERFLOW: u32 = 111;
++    const IPPROTO_IP: i32 = 0;
++    const IP_UNICAST_IF: i32 = 31;
++
++    const VIRTUAL_KEYWORDS: &[&str] = &[
++        "wintun",
++        "wireguard",
++        "quickq",
++        "letsvpn",
++        "clash",
++        "mihomo",
++        "sing-box",
++        "singbox",
++        "v2ray",
++        "xray",
++        "nekoray",
++        "flclash",
++        "tap-win",
++        "tap-windows",
++        "openvpn",
++        "tailscale",
++        "zerotier",
++        "easytier",
++        "vpn",
++        "ppp",
++        "wan miniport",
++        "hyper-v",
++        "vethernet",
++        "wsl",
++        "vmware",
++        "virtualbox",
++        "vbox",
++        "virtual",
++        "docker",
++        "npcap",
++        "loopback",
++        "bluetooth",
++        "teredo",
++        "isatap",
++    ];
++
++    #[repr(C)]
++    struct IpAddrString {
++        next: *const IpAddrString,
++        ip_address: [u8; 16],
++        ip_mask: [u8; 16],
++        context: u32,
++    }
++
++    #[repr(C)]
++    struct IpAdapterInfo {
++        next: *const IpAdapterInfo,
++        combo_index: u32,
++        adapter_name: [u8; 260],
++        description: [u8; 132],
++        address_length: u32,
++        address: [u8; 8],
++        index: u32,
++        adapter_type: u32,
++        dhcp_enabled: u32,
++        current_ip_address: *const IpAddrString,
++        ip_address_list: IpAddrString,
++        gateway_list: IpAddrString,
++        dhcp_server: IpAddrString,
++        have_wins: i32,
++        primary_wins_server: IpAddrString,
++        secondary_wins_server: IpAddrString,
++        lease_obtained: i64,
++        lease_expires: i64,
++    }
++
++    #[link(name = "iphlpapi")]
++    extern "system" {
++        fn GetAdaptersInfo(adapter_info: *mut IpAdapterInfo, size_pointer: *mut u32) -> u32;
++    }
++
++    #[link(name = "ws2_32")]
++    extern "system" {
++        fn setsockopt(
++            s: usize,
++            level: i32,
++            optname: i32,
++            optval: *const u8,
++            optlen: i32,
++        ) -> i32;
++    }
++
++    fn cstr_to_string(buf: &[u8]) -> String {
++        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
++        String::from_utf8_lossy(&buf[..len]).to_string()
++    }
++
++    fn parse_ipv4(buf: &[u8; 16]) -> Option<Ipv4Addr> {
++        let s = cstr_to_string(buf);
++        let ip: Ipv4Addr = s.trim().parse().ok()?;
++        if ip.is_unspecified() || ip.is_loopback() || ip.is_link_local() {
++            return None;
++        }
++        Some(ip)
++    }
++
++    fn has_valid_gateway(mut list: *const IpAddrString) -> bool {
++        while !list.is_null() {
++            let entry = unsafe { &*list };
++            if parse_ipv4(&entry.ip_address).is_some() {
++                return true;
++            }
++            list = entry.next;
++        }
++        false
++    }
++
++    fn first_valid_ip(mut list: *const IpAddrString) -> Option<Ipv4Addr> {
++        while !list.is_null() {
++            let entry = unsafe { &*list };
++            if let Some(ip) = parse_ipv4(&entry.ip_address) {
++                return Some(ip);
++            }
++            list = entry.next;
++        }
++        None
++    }
++
++    fn detect_physical_nic_uncached() -> Option<PhysicalNic> {
++        let mut buf_len: u32 = 0;
++        let ret = unsafe { GetAdaptersInfo(std::ptr::null_mut(), &mut buf_len) };
++        if ret != ERROR_BUFFER_OVERFLOW || buf_len == 0 {
++            return None;
++        }
++        let mut buf = vec![0u8; buf_len as usize];
++        let ret = unsafe { GetAdaptersInfo(buf.as_mut_ptr() as *mut IpAdapterInfo, &mut buf_len) };
++        if ret != 0 {
++            return None;
++        }
++
++        let mut best: Option<(i32, PhysicalNic)> = None;
++        let mut cur = buf.as_ptr() as *const IpAdapterInfo;
++        while !cur.is_null() {
++            let info = unsafe { &*cur };
++            cur = info.next;
++
++            if info.adapter_type != MIB_IF_TYPE_ETHERNET && info.adapter_type != IF_TYPE_IEEE80211 {
++                continue;
++            }
++            let desc = cstr_to_string(&info.description).to_ascii_lowercase();
++            let name = cstr_to_string(&info.adapter_name).to_ascii_lowercase();
++            if VIRTUAL_KEYWORDS
++                .iter()
++                .any(|kw| desc.contains(kw) || name.contains(kw))
++            {
++                continue;
++            }
++            let Some(ip) = first_valid_ip(&info.ip_address_list) else {
++                continue;
++            };
++            if !has_valid_gateway(&info.gateway_list) {
++                continue;
++            }
++            // Prefer Ethernet over Wi-Fi.
++            let score = if info.adapter_type == MIB_IF_TYPE_ETHERNET {
++                100
++            } else {
++                50
++            };
++            let cand = PhysicalNic {
++                index: info.index,
++                ip,
++            };
++            if best.map_or(true, |(s, _)| score > s) {
++                best = Some((score, cand));
++            }
++        }
++        best.map(|(_, nic)| nic)
++    }
++
++    static CACHE: Mutex<Option<(Instant, Option<PhysicalNic>)>> = Mutex::new(None);
++
++    pub fn detect_physical_nic() -> Option<PhysicalNic> {
++        if let Ok(mut guard) = CACHE.lock() {
++            if let Some((ts, cached)) = *guard {
++                if ts.elapsed() < Duration::from_secs(5) {
++                    return cached;
++                }
++            }
++            let nic = detect_physical_nic_uncached();
++            *guard = Some((Instant::now(), nic));
++            return nic;
++        }
++        detect_physical_nic_uncached()
++    }
++
++    pub fn set_ip_unicast_if(raw_socket: usize, if_index: u32) -> bool {
++        let be = if_index.to_be().to_ne_bytes();
++        let rc = unsafe { setsockopt(raw_socket, IPPROTO_IP, IP_UNICAST_IF, be.as_ptr(), 4) };
++        rc == 0
++    }
++}
++
++/// Returns the best active physical IPv4 NIC (ignoring VPN/TUN virtual adapters).
++pub fn best_physical_nic() -> Option<PhysicalNic> {
++    #[cfg(windows)]
++    {
++        win::detect_physical_nic()
++    }
++    #[cfg(not(windows))]
++    {
++        None
++    }
++}
++
++/// Apply `IP_UNICAST_IF` on a raw Windows socket handle and return the physical
++/// local `SocketAddr` to bind to (preserving `addr.port()`).
++pub fn apply_to_raw_socket(raw_socket: usize, addr: SocketAddr) -> SocketAddr {
++    #[cfg(windows)]
++    {
++        if let SocketAddr::V4(v4) = addr {
++            if v4.ip().is_unspecified() {
++                if let Some(nic) = win::detect_physical_nic() {
++                    if win::set_ip_unicast_if(raw_socket, nic.index) {
++                        return SocketAddr::new(std::net::IpAddr::V4(nic.ip), v4.port());
++                    }
++                }
++            }
++        }
++    }
++    let _ = raw_socket;
++    addr
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn detects_physical_nic() {
++        let nic = best_physical_nic();
++        println!("Detected physical NIC: {:?}", nic);
++        #[cfg(windows)]
++        assert!(nic.is_some(), "expected a physical NIC on Windows");
++    }
++}
