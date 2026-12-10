@@ -965,7 +965,7 @@ impl RemotoApp {
         let mut clicked_enter = false;
 
         egui::Frame::NONE
-            .fill(Color32::WHITE)
+            .fill(theme::bg_card())
             .stroke(Stroke::new(1.0_f32, theme::border_light()))
             .corner_radius(CornerRadius::same(10))
             .show(ui, |ui| {
@@ -989,7 +989,7 @@ impl RemotoApp {
 
                     // Bottom action bar inside hero card
                     egui::Frame::NONE
-                        .fill(Color32::WHITE)
+                        .fill(theme::bg_card())
                         .inner_margin(Margin::symmetric(16, 12))
                         .show(ui, |ui| {
                             ui.set_width(card_width - 32.0);
@@ -1393,9 +1393,9 @@ impl RemotoApp {
                                 }
 
                                 let bg = if resp.hovered() {
-                                    Color32::from_rgb(232, 235, 240)
+                                    theme::bg_sidebar_active()
                                 } else {
-                                    Color32::WHITE
+                                    theme::bg_card()
                                 };
                                 ui.painter().rect(
                                     rect,
