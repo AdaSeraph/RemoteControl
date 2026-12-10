@@ -1,0 +1,13 @@
+[package]
+name = "udp-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-UDP relay replacing RustDesk hbbr: pairs two peers by uuid and forwards datagrams without retransmission"
+
+[dependencies]
+tokio = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

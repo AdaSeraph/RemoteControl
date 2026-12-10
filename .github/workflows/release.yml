@@ -1,4 +1,4 @@
-name: Build & Release RemotoControl
+name: Build & Release RemotoControl (RustDesk Pure-UDP)
 
 on:
   push:
@@ -9,123 +9,180 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional custom version (e.g. 2.3.0). Leave empty for automatic version."
+        description: "Optional custom version (e.g. 3.0.0). Leave empty for automatic version."
         required: false
         default: ""
 
 permissions:
   contents: write
 
+env:
+  RUSTDESK_COMMIT: "3f009d166548db8110cd890c8582ee4dc919b9b4"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  FLUTTER_VERSION: "3.24.5"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+
 jobs:
+  build-udp-relay:
+    name: Build udp-relay (Linux x64 & Windows x64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build udp-relay (Linux x64 static)
+        run: |
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+            cargo build --release -p udp-relay --target x86_64-unknown-linux-musl
+          mkdir -p relay-out
+          cp target/x86_64-unknown-linux-musl/release/udp-relay relay-out/udp-relay-linux-x64
+
+      - name: Upload Linux udp-relay artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: udp-relay-linux
+          path: relay-out/udp-relay-linux-x64
+
   build-and-release:
-    name: Build Windows x64 & Publish Release
-    runs-on: windows-latest
+    name: Build RustDesk Windows x64 & Publish Release
+    needs: [build-udp-relay]
+    runs-on: windows-2022
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Download Linux udp-relay artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: udp-relay-linux
+          path: relay-out
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
 
       - name: Compute version number
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
           $customVersion = "${{ github.event.inputs.version }}".Trim().TrimStart("v", "V")
           if ($customVersion) {
             $appVersion = $customVersion
           } elseif ("${{ github.ref_type }}" -eq "tag") {
             $appVersion = "${{ github.ref_name }}".Trim().TrimStart("v", "V")
           } else {
-            $cargoToml = Get-Content -Raw -Path "Cargo.toml"
-            if ($cargoToml -match '(?m)^version\s*=\s*"(\d+)\.(\d+)\.\d+"') {
-              $major = $Matches[1]
-              $minor = $Matches[2]
-            } else {
-              $major = "2"
-              $minor = "2"
-            }
-            $appVersion = "$major.$minor.${{ github.run_number }}"
+            $appVersion = "3.0.${{ github.run_number }}"
           }
-
           $releaseTag = "v$appVersion"
           "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Resolved version: $appVersion (tag: $releaseTag)"
 
-      - name: Run updater unit tests
+      - name: Build udp-relay (Windows x64)
         shell: pwsh
-        env:
-          REMOTO_BUILD_VERSION: ${{ env.APP_VERSION }}
         run: |
-          cargo test -p remoto-app updater::tests
+          cargo build --release -p udp-relay --target x86_64-pc-windows-msvc
 
-      - name: Build release binary (Windows x64)
-        shell: pwsh
-        env:
-          REMOTO_BUILD_VERSION: ${{ env.APP_VERSION }}
-          REMOTO_DEFAULT_RELAY: ${{ secrets.REMOTO_DEFAULT_RELAY }}
-          REMOTO_DEFAULT_RELAY_KEY: ${{ secrets.REMOTO_DEFAULT_RELAY_KEY }}
-          REMOTO_DEFAULT_UPDATE_URL: ${{ secrets.REMOTO_DEFAULT_UPDATE_URL }}
-        run: |
-          cargo build --release -p remoto-app --target x86_64-pc-windows-msvc
-
-      - name: Package release assets and latest.json
+      - name: Checkout RustDesk & apply patches
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          git clone https://github.com/rustdesk/rustdesk.git rustdesk
+          cd rustdesk
+          git checkout ${{ env.RUSTDESK_COMMIT }}
+          git submodule update --init --recursive
+          git apply ../patches/rustdesk.patch
+          git -C libs/hbb_common apply ../../patches/hbb_common.patch
 
-          $version = $env:APP_VERSION
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: Install vcpkg dependencies
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        run: |
+          $ErrorActionPreference = "Stop"
+          cd rustdesk
+          C:\vcpkg\vcpkg.exe install --triplet x64-windows-static --x-install-root="C:\vcpkg\installed"
+
+      - name: Generate flutter_rust_bridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          cd rustdesk\flutter
+          flutter pub get
+          cd ..
+          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart
+
+      - name: Build RustDesk + Flutter (Windows x64)
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+        run: |
+          $ErrorActionPreference = "Stop"
+          cd rustdesk
+          cargo build --locked --features hwcodec,vram,flutter --lib --release
+          cd flutter
+          flutter build windows --release
+          cd ..
+          $rel = "flutter/build/windows/x64/runner/Release"
+          if (Test-Path "target/release/dylib_virtual_display.dll") {
+            Copy-Item "target/release/dylib_virtual_display.dll" $rel -Force
+          } elseif (Test-Path "target/release/deps/dylib_virtual_display.dll") {
+            Copy-Item "target/release/deps/dylib_virtual_display.dll" $rel -Force
+          }
+
+      - name: Package release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
           $tag = $env:RELEASE_TAG
-          $repo = "${{ github.repository }}"
           $outDir = "release-out"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          $srcExe = "target/x86_64-pc-windows-msvc/release/RemotoControl.exe"
-          if (-not (Test-Path $srcExe)) {
-            throw "Compiled binary not found at $srcExe"
-          }
-
-          $exeName = "RemotoControl-$tag-win64.exe"
-          $zipName = "RemotoControl-$tag-win64.zip"
-          $dstExe = Join-Path $outDir $exeName
+          $bundleDir = "rustdesk/flutter/build/windows/x64/runner/Release"
+          $zipName = "RemotoControl-RustDesk-$tag-win64.zip"
           $dstZip = Join-Path $outDir $zipName
+          Compress-Archive -Path "$bundleDir\*" -DestinationPath $dstZip -Force
 
-          Copy-Item -Path $srcExe -Destination $dstExe -Force
-          Compress-Archive -Path $srcExe -DestinationPath $dstZip -Force
+          $linuxRelayName = "udp-relay-$tag-linux-x64"
+          $winRelayName = "udp-relay-$tag-win64.exe"
+          Copy-Item "relay-out/udp-relay-linux-x64" (Join-Path $outDir $linuxRelayName) -Force
+          Copy-Item "target/x86_64-pc-windows-msvc/release/udp-relay.exe" (Join-Path $outDir $winRelayName) -Force
 
-          $sha256 = (Get-FileHash -Path $dstExe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $zipSha256 = (Get-FileHash -Path $dstZip -Algorithm SHA256).Hash.ToLowerInvariant()
-
+          $lines = @()
+          foreach ($f in @($zipName, $linuxRelayName, $winRelayName)) {
+            $h = (Get-FileHash -Path (Join-Path $outDir $f) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$h  $f"
+          }
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          $sums = "$sha256  $exeName`n$zipSha256  $zipName`n"
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "SHA256SUMS.txt"), $sums, $utf8NoBom)
-
-          $commitMsg = (git log -1 --pretty=%s)
-          $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$exeName"
-
-          $manifest = [ordered]@{
-            version      = $version
-            tag          = $tag
-            published_at = $publishedAt
-            notes        = $commitMsg
-            exe_name     = $exeName
-            download_url = $downloadUrl
-            sha256       = $sha256
-          } | ConvertTo-Json -Depth 4
-
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "latest.json"), $manifest, $utf8NoBom)
-          Write-Host "Generated latest.json:"
-          Write-Host $manifest
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "SHA256SUMS.txt"), ($lines -join "`n") + "`n", $utf8NoBom)
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -133,18 +190,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
-
           $tag = $env:RELEASE_TAG
-          $version = $env:APP_VERSION
           $commitSha = "${{ github.sha }}"
           $commitMsg = (git log -1 --pretty=%s)
-          $notes = "### RemotoControl $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Auto-update manifest: ``latest.json`` included."
+          $notes = "### RemotoControl (RustDesk Pure-UDP) $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Assets: Windows x64 portable bundle + Linux/Windows ``udp-relay``."
 
           $assets = @(
-            "release-out/RemotoControl-$tag-win64.exe",
-            "release-out/RemotoControl-$tag-win64.zip",
-            "release-out/SHA256SUMS.txt",
-            "release-out/latest.json"
+            "release-out/RemotoControl-RustDesk-$tag-win64.zip",
+            "release-out/udp-relay-$tag-linux-x64",
+            "release-out/udp-relay-$tag-win64.exe",
+            "release-out/SHA256SUMS.txt"
           )
 
           $ErrorActionPreference = "Continue"
@@ -158,10 +213,6 @@ jobs:
             gh release edit $tag --title "RemotoControl $tag" --notes $notes --latest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag @assets `
-              --target $commitSha `
-              --title "RemotoControl $tag" `
-              --notes $notes `
-              --latest
+            gh release create $tag @assets --title "RemotoControl $tag" --notes $notes --latest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

@@ -1,0 +1,379 @@
+diff --git a/flutter/lib/consts.dart b/flutter/lib/consts.dart
+index 3064a91..247b5b2 100644
+--- a/flutter/lib/consts.dart
++++ b/flutter/lib/consts.dart
+@@ -306,7 +306,7 @@ const double kDesktopFileTransferRowHeight = 30.0;
+ const double kDesktopFileTransferHeaderHeight = 25.0;
+ 
+ const double kMinFps = 5;
+-const double kDefaultFps = 30;
++const double kDefaultFps = 60;
+ const double kMaxFps = 120;
+ 
+ const double kMinQuality = 10;
+diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
+index 77d445f..6e2201a 100644
+--- a/flutter/lib/desktop/pages/desktop_setting_page.dart
++++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
+@@ -75,11 +75,7 @@ class DesktopSettingPage extends StatefulWidget {
+         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
+       SettingsTabKey.network,
+     if (!bind.isIncomingOnly()) SettingsTabKey.display,
+-    if (!bind.isDisableAccount()) SettingsTabKey.account,
+-    if (isWindows &&
+-        !bind.isDisableSettings() &&
+-        bind.mainGetBuildinOption(key: kOptionHideRemotePrinterSetting) != 'Y')
+-      SettingsTabKey.printer,
++    // Simplified UI: account & printer tabs removed.
+     SettingsTabKey.about,
+   ];
+ 
+@@ -419,10 +415,7 @@ class _GeneralState extends State<_General> {
+         theme(),
+         _Card(title: 'Language', children: [language()]),
+         if (!isWeb) hwcodec(),
+-        if (!isWeb) audio(context),
+-        if (!isWeb) record(context),
+-        if (!isWeb) WaylandCard(),
+-        other(),
++        // Simplified UI: audio device / recording / wayland / misc cards removed.
+         if (!bind.isIncomingOnly()) keyboardShortcuts(),
+       ],
+     ).marginOnly(bottom: _kListViewBottomMargin);
+@@ -1047,9 +1040,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
+               child: Column(children: [
+                 permissions(context),
+                 password(context),
+-                _Card(title: '2FA', children: [tfa()]),
+-                if (!isChangeIdDisabled())
+-                  _Card(title: 'ID', children: [changeId()]),
++                // Simplified UI: 2FA and Change ID cards removed.
+                 more(context),
+               ]),
+             ),
+@@ -1905,27 +1896,6 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
+       );
+     }
+ 
+-    Widget switchWidget(IconData icon, String title, String tooltipMessage,
+-            String optionKey) =>
+-        listTile(
+-          icon: icon,
+-          title: title,
+-          showTooltip: true,
+-          tooltipMessage: tooltipMessage,
+-          trailing: Switch(
+-            value: mainGetBoolOptionSync(optionKey),
+-            onChanged: locked || isOptionFixed(optionKey)
+-                ? null
+-                : (value) {
+-                    mainSetBoolOption(optionKey, value);
+-                    setState(() {});
+-                  },
+-          ),
+-        );
+-
+-    final outgoingOnly = bind.isOutgoingOnly();
+-
+-    final divider = const Divider(height: 1, indent: 16, endIndent: 16);
+     return _Card(
+       title: 'Network',
+       children: [
+@@ -1939,64 +1909,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
+                   title: 'ID/Relay Server',
+                   onTap: () => showServerSettings(gFFI.dialogManager, setState),
+                 ),
+-              if (!hideProxy && !hideServer) divider,
+-              if (!hideProxy)
+-                listTile(
+-                  icon: Icons.network_ping_outlined,
+-                  title: 'Socks5/Http(s) Proxy',
+-                  onTap: changeSocks5Proxy,
+-                ),
+-              if (!hideWebSocket && (!hideServer || !hideProxy)) divider,
+-              if (!hideWebSocket)
+-                switchWidget(
+-                    Icons.web_asset_outlined,
+-                    'Use WebSocket',
+-                    '${translate('websocket_tip')}\n\n${translate('server-oss-not-support-tip')}',
+-                    kOptionAllowWebSocket),
+-              if (!isWeb)
+-                futureBuilder(
+-                  future: bind.mainIsUsingPublicServer(),
+-                  hasData: (isUsingPublicServer) {
+-                    if (isUsingPublicServer) {
+-                      return Offstage();
+-                    } else {
+-                      return Column(
+-                        children: [
+-                          if (!hideServer || !hideProxy || !hideWebSocket)
+-                            divider,
+-                          switchWidget(
+-                              Icons.no_encryption_outlined,
+-                              'Allow insecure TLS fallback',
+-                              'allow-insecure-tls-fallback-tip',
+-                              kOptionAllowInsecureTLSFallback),
+-                          if (!outgoingOnly) divider,
+-                          if (!outgoingOnly)
+-                            listTile(
+-                              icon: Icons.lan_outlined,
+-                              title: 'Disable UDP',
+-                              showTooltip: true,
+-                              tooltipMessage:
+-                                  '${translate('disable-udp-tip')}\n\n${translate('server-oss-not-support-tip')}',
+-                              trailing: Switch(
+-                                value: bind.mainGetOptionSync(
+-                                        key: kOptionDisableUdp) ==
+-                                    'Y',
+-                                onChanged:
+-                                    locked || isOptionFixed(kOptionDisableUdp)
+-                                        ? null
+-                                        : (value) async {
+-                                            await bind.mainSetOption(
+-                                                key: kOptionDisableUdp,
+-                                                value: value ? 'Y' : 'N');
+-                                            setState(() {});
+-                                          },
+-                              ),
+-                            ),
+-                        ],
+-                      );
+-                    }
+-                  },
+-                ),
++              // Simplified UI: proxy, websocket, and disable-udp options removed (pure-UDP mode).
+             ],
+           ),
+         ),
+@@ -2034,14 +1947,11 @@ class _DisplayState extends State<_Display> {
+   Widget build(BuildContext context) {
+     final scrollController = ScrollController();
+     return ListView(controller: scrollController, children: [
+-      viewStyle(context),
+-      scrollStyle(context),
++      // Simplified UI: quality / codec / keyboard / privacy only.
+       imageQuality(context),
+       codec(context),
+-      if (isDesktop) trackpadSpeed(context),
+       if (shouldShowKeyboardModeSetting()) keyboardMode(),
+       if (!isWeb) privacyModeImpl(context),
+-      other(context),
+     ]).marginOnly(bottom: _kListViewBottomMargin);
+   }
+ 
+diff --git a/src/client.rs b/src/client.rs
+index f66099d..6ebf5d4 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -111,7 +111,7 @@ pub const MILLI1: Duration = Duration::from_millis(1);
+ pub const SEC30: Duration = Duration::from_secs(30);
+ // Empirical restart reconnect grace window.
+ const RESTART_REMOTE_DEVICE_GRACE: Duration = Duration::from_secs(5 * 60);
+-pub const VIDEO_QUEUE_SIZE: usize = 120;
++pub const VIDEO_QUEUE_SIZE: usize = 6; // low-latency: drop stale frames, request keyframe
+ const MAX_DECODE_FAIL_COUNTER: usize = 3;
+ 
+ pub const LOGIN_MSG_PASSWORD_EMPTY: &str = "Empty Password";
+@@ -133,7 +133,7 @@ pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
+ pub const SCRAP_X11_REF_URL: &str = "https://rustdesk.com/docs/en/manual/linux/#x11-required";
+ 
+ #[cfg(not(target_os = "linux"))]
+-pub const AUDIO_BUFFER_MS: usize = 3000;
++pub const AUDIO_BUFFER_MS: usize = 150; // low-latency audio
+ 
+ #[cfg(feature = "flutter")]
+ #[cfg(not(any(target_os = "android", target_os = "ios")))]
+@@ -1864,6 +1864,18 @@ impl Client {
+         // The proxy's address family does not constrain the relay target.
+         let relay_server = check_port(relay_server, RELAY_PORT);
+         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
++        // Prefer the pure-UDP relay (KCP end-to-end); fall back to TCP hbbr only if
++        // the relay does not answer on UDP.
++        if !use_ws_proxy {
++            match crate::kcp_stream::udp_relay::connect(&relay_server, &uuid, key).await {
++                Ok((kcp, stream)) => {
++                    log::info!("Connected via UDP relay {}", relay_server);
++                    crate::kcp_stream::udp_relay::hold(kcp);
++                    return Ok(stream);
++                }
++                Err(e) => log::warn!("UDP relay unavailable, falling back to TCP: {e}"),
++            }
++        }
+         let mut conn = connect_tcp(
+             ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
+             CONNECT_TIMEOUT,
+@@ -3400,10 +3412,7 @@ impl LoginConfigHandler {
+             msg.custom_image_quality = quality << 8;
+             #[cfg(feature = "flutter")]
+             if let Some(custom_fps) = self.options.get("custom-fps") {
+-                let mut custom_fps = custom_fps.parse().unwrap_or(30);
+-                if !allow_more && custom_fps > 30 {
+-                    custom_fps = 30;
+-                }
++                let custom_fps = custom_fps.parse().unwrap_or(60).clamp(5, 120);
+                 msg.custom_fps = custom_fps;
+                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+             }
+diff --git a/src/kcp_stream.rs b/src/kcp_stream.rs
+index b8f1017..833b0b0 100644
+--- a/src/kcp_stream.rs
++++ b/src/kcp_stream.rs
+@@ -184,6 +184,84 @@ impl KcpStream {
+     }
+ }
+ 
++/// Pure-UDP relay (replacement for the TCP hbbr path). Both peers register the
++/// rendezvous uuid with the UDP relay (`RELAY_PORT`/udp); once the relay has paired
++/// them it acks each side and forwards datagrams blindly. A KCP session (turbo, no
++/// congestion window) then runs end-to-end through it.
++pub mod udp_relay {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    pub const HELLO_MAGIC: &[u8; 4] = b"RDUR";
++    pub const ACK_MAGIC: &[u8; 4] = b"RDUA";
++    /// How long to wait for the relay to pair both sides before falling back to TCP.
++    pub const PAIR_TIMEOUT: Duration = Duration::from_millis(2500);
++
++    fn hello(role: u8, uuid: &str, key: &str) -> Vec<u8> {
++        let mut v = Vec::with_capacity(8 + uuid.len() + key.len());
++        v.extend_from_slice(HELLO_MAGIC);
++        v.push(role);
++        v.extend_from_slice(uuid.as_bytes());
++        v.push(0);
++        v.extend_from_slice(key.as_bytes());
++        v
++    }
++
++    async fn register(relay: &str, role: u8, uuid: &str, key: &str) -> ResultType<Arc<UdpSocket>> {
++        let addr = tokio::net::lookup_host(relay)
++            .await?
++            .next()
++            .ok_or_else(|| anyhow::anyhow!("cannot resolve udp relay {relay}"))?;
++        let bind: SocketAddr = if addr.is_ipv4() {
++            "0.0.0.0:0".parse()?
++        } else {
++            "[::]:0".parse()?
++        };
++        let socket = UdpSocket::bind(bind).await?;
++        socket.connect(addr).await?;
++        let msg = hello(role, uuid, key);
++        let begin = Instant::now();
++        let mut buf = [0u8; 64];
++        while begin.elapsed() < PAIR_TIMEOUT {
++            socket.send(&msg).await.ok();
++            if let Ok(Ok(n)) =
++                tokio::time::timeout(Duration::from_millis(150), socket.recv(&mut buf)).await
++            {
++                if n >= 4 && &buf[..4] == ACK_MAGIC {
++                    return Ok(Arc::new(socket));
++                }
++            }
++        }
++        anyhow::bail!("udp relay {relay} did not pair within {:?}", PAIR_TIMEOUT)
++    }
++
++    /// Controller side.
++    pub async fn connect(relay: &str, uuid: &str, key: &str) -> ResultType<(KcpStream, Stream)> {
++        let socket = register(relay, 0, uuid, key).await?;
++        KcpStream::connect(socket, Duration::from_millis(config::CONNECT_TIMEOUT as _)).await
++    }
++
++    /// Controlled side.
++    pub async fn accept(relay: &str, uuid: &str, key: &str) -> ResultType<(KcpStream, Stream)> {
++        let socket = register(relay, 1, uuid, key).await?;
++        KcpStream::accept(socket, Duration::from_millis(config::CONNECT_TIMEOUT as _), None).await
++    }
++
++    /// Keep the KCP session alive for as long as the peer is.
++    pub fn hold(kcp: KcpStream) {
++        tokio::spawn(async move {
++            loop {
++                tokio::time::sleep(Duration::from_secs(2)).await;
++                match kcp.peer_silent_for() {
++                    Some(d) if d < Duration::from_secs(30) => continue,
++                    _ => break,
++                }
++            }
++            drop(kcp);
++        });
++    }
++}
++
+ impl Drop for KcpStream {
+     fn drop(&mut self) {
+         if let Some(sender) = self.stop_sender.take() {
+diff --git a/src/server.rs b/src/server.rs
+index a25c9cb..24b3534 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -408,13 +408,26 @@ async fn create_relay_connection_(
+     // The proxy's address family does not constrain the relay target.
+     let relay_server = crate::check_port(relay_server, RELAY_PORT);
+     let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
++    let licence_key = crate::get_key(true).await;
++    if !use_ws_proxy {
++        match crate::kcp_stream::udp_relay::accept(&relay_server, &uuid, &licence_key).await {
++            Ok((_kcp, stream)) => {
++                log::info!("Accepted via UDP relay {}", relay_server);
++                let mut meta = meta;
++                meta.is_kcp = true;
++                // `_kcp` lives until the connection ends.
++                create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
++                return Ok(());
++            }
++            Err(e) => log::warn!("UDP relay unavailable, falling back to TCP: {e}"),
++        }
++    }
+     let mut stream = socket_client::connect_tcp(
+         socket_client::ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
+         CONNECT_TIMEOUT,
+     )
+     .await?;
+     let mut msg_out = RendezvousMessage::new();
+-    let licence_key = crate::get_key(true).await;
+     msg_out.set_request_relay(RequestRelay {
+         licence_key,
+         uuid,
+diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
+index 96ffa63..b7777d9 100644
+--- a/src/server/video_qos.rs
++++ b/src/server/video_qos.rs
+@@ -48,11 +48,11 @@ delay:
+ */
+ 
+ // Constants
+-pub const FPS: u32 = 30;
++pub const FPS: u32 = 60;
+ pub const MIN_FPS: u32 = 1;
+ pub const MAX_FPS: u32 = 120;
+-pub const INIT_FPS: u32 = 15;
+-const MIN_AUTO_FPS: u32 = 5;
++pub const INIT_FPS: u32 = 60;
++const MIN_AUTO_FPS: u32 = 30;
+ 
+ // Bitrate ratio constants for different quality levels
+ const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
+diff --git a/src/server/video_service.rs b/src/server/video_service.rs
+index a13aebb..e084bc0 100644
+--- a/src/server/video_service.rs
++++ b/src/server/video_service.rs
+@@ -1007,13 +1007,16 @@ fn run(vs: VideoService) -> ResultType<()> {
+         }
+ 
+         let mut fetched_conn_ids = HashSet::new();
+-        let timeout_millis = 3_000u64;
++        // Low-latency: never block the encoder longer than one frame interval waiting
++        // for client acks. Lost/late frames are simply superseded by newer ones.
++        let timeout_millis = (spf.as_millis() as u64).max(2);
+         let wait_begin = Instant::now();
+         while wait_begin.elapsed().as_millis() < timeout_millis as _ {
+             if vs.source.is_monitor() {
+                 check_privacy_mode_changed(&sp, display_idx, &c)?;
+             }
+-            frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
++            let remaining = timeout_millis.saturating_sub(wait_begin.elapsed().as_millis() as u64).max(1);
++            frame_controller.try_wait_next(&mut fetched_conn_ids, remaining);
+             // break if all connections have received current frame
+             if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
+                 break;

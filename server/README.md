@@ -20,3 +20,18 @@ curl -fsSL https://raw.githubusercontent.com/AdaSeraph/RemoteControl/main/server
 部署完成后，在客户端 **设置 → 网络** 填入你的服务器地址 `<IP>:11010` 和相同的 **服务器密钥 Key** 即可连接；任何未配置正确 Key 的外部客户端都会被服务端直接拒绝中继。
 
 > 安全组 / 轻量防火墙务必同时放行 **IPv4 与 IPv6 的 `UDP 11010` 和 `TCP 11010`**。
+
+
+## UDP relay (replaces hbbr)
+
+The modified RustDesk client/host first tries a **pure-UDP relay** on `21117/udp`
+(KCP turbo end-to-end, no TCP head-of-line blocking) and falls back to TCP hbbr
+only if the UDP relay does not answer within 2.5 s.
+
+```bash
+cargo build -p udp-relay --release
+# open 21117/udp in the firewall / cloud security group
+./target/release/udp-relay --listen 0.0.0.0:21117 -k <same key as hbbs -k>
+```
+
+hbbs (rendezvous, 21115/21116) is still required for ID registration and NAT punching.

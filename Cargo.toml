@@ -8,6 +8,7 @@ members = [
     "crates/display-vdd",
     "crates/remoto-proto",
     "crates/remoto-app",
+    "crates/udp-relay",
 ]
 exclude = [
     "rustdesk",
