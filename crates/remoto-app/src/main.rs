@@ -3314,6 +3314,12 @@ fn main() -> eframe::Result<()> {
 
     let start_minimized = std::env::args().any(|a| a == "--minimized");
 
+    let app_icon = egui::IconData {
+        rgba: tray::render_brand_icon_rgba(64),
+        width: 64,
+        height: 64,
+    };
+
     let native_options = eframe::NativeOptions {
         hardware_acceleration: eframe::HardwareAcceleration::Preferred,
         // Disable VSync to eliminate 16.7~33.3ms SwapChain queue latency during remote streaming!
@@ -3323,6 +3329,7 @@ fn main() -> eframe::Result<()> {
             .with_visible(!start_minimized)
             .with_inner_size([1020.0, 680.0])
             .with_min_inner_size([860.0, 560.0])
+            .with_icon(Arc::new(app_icon))
             .with_title("Remoto远程"),
         ..Default::default()
     };
