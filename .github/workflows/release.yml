@@ -107,12 +107,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $root = (Get-Location).Path
           git clone https://github.com/rustdesk/rustdesk.git rustdesk
           cd rustdesk
           git checkout ${{ env.RUSTDESK_COMMIT }}
           git submodule update --init --recursive
-          git apply ../patches/rustdesk.patch
-          git -C libs/hbb_common apply ../../patches/hbb_common.patch
+          git apply --ignore-whitespace "$root\patches\rustdesk.patch"
+          git -C libs/hbb_common apply --ignore-whitespace "$root\patches\hbb_common.patch"
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
