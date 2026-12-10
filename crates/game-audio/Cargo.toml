@@ -1,0 +1,23 @@
+[package]
+name = "game-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "10ms low-latency Windows WASAPI loopback audio capture and playback"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+mousiki.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }

@@ -1,0 +1,22 @@
+[package]
+name = "remoto-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ChaCha20-Poly1305 end-to-end encrypted low-latency streaming protocol for RemotoControl"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+tokio.workspace = true
+rand.workspace = true
+bincode = "1.3"
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+argon2 = "0.5"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+subtle = "2"
+game-input = { path = "../game-input" }
+game-audio = { path = "../game-audio" }
+video-zerocopy = { path = "../video-zerocopy" }

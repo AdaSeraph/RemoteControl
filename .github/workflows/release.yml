@@ -1,0 +1,163 @@
+name: Build & Release RemotoControl
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional custom version (e.g. 2.3.0). Leave empty for automatic version."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows x64 & Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compute version number
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $customVersion = "${{ github.event.inputs.version }}".Trim().TrimStart("v", "V")
+          if ($customVersion) {
+            $appVersion = $customVersion
+          } elseif ("${{ github.ref_type }}" -eq "tag") {
+            $appVersion = "${{ github.ref_name }}".Trim().TrimStart("v", "V")
+          } else {
+            $cargoToml = Get-Content -Raw -Path "Cargo.toml"
+            if ($cargoToml -match '(?m)^version\s*=\s*"(\d+)\.(\d+)\.\d+"') {
+              $major = $Matches[1]
+              $minor = $Matches[2]
+            } else {
+              $major = "2"
+              $minor = "2"
+            }
+            $appVersion = "$major.$minor.${{ github.run_number }}"
+          }
+
+          $releaseTag = "v$appVersion"
+          "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved version: $appVersion (tag: $releaseTag)"
+
+      - name: Run updater unit tests
+        shell: pwsh
+        env:
+          REMOTO_BUILD_VERSION: ${{ env.APP_VERSION }}
+        run: |
+          cargo test -p remoto-app updater::tests
+
+      - name: Build release binary (Windows x64)
+        shell: pwsh
+        env:
+          REMOTO_BUILD_VERSION: ${{ env.APP_VERSION }}
+        run: |
+          cargo build --release -p remoto-app --target x86_64-pc-windows-msvc
+
+      - name: Package release assets and latest.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $version = $env:APP_VERSION
+          $tag = $env:RELEASE_TAG
+          $repo = "${{ github.repository }}"
+          $outDir = "release-out"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $srcExe = "target/x86_64-pc-windows-msvc/release/RemotoControl.exe"
+          if (-not (Test-Path $srcExe)) {
+            throw "Compiled binary not found at $srcExe"
+          }
+
+          $exeName = "RemotoControl-$tag-win64.exe"
+          $zipName = "RemotoControl-$tag-win64.zip"
+          $dstExe = Join-Path $outDir $exeName
+          $dstZip = Join-Path $outDir $zipName
+
+          Copy-Item -Path $srcExe -Destination $dstExe -Force
+          Compress-Archive -Path $srcExe -DestinationPath $dstZip -Force
+
+          $sha256 = (Get-FileHash -Path $dstExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipSha256 = (Get-FileHash -Path $dstZip -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $sums = "$sha256  $exeName`n$zipSha256  $zipName`n"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "SHA256SUMS.txt"), $sums, $utf8NoBom)
+
+          $commitMsg = (git log -1 --pretty=%s)
+          $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$exeName"
+
+          $manifest = [ordered]@{
+            version      = $version
+            tag          = $tag
+            published_at = $publishedAt
+            notes        = $commitMsg
+            exe_name     = $exeName
+            download_url = $downloadUrl
+            sha256       = $sha256
+          } | ConvertTo-Json -Depth 4
+
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "latest.json"), $manifest, $utf8NoBom)
+          Write-Host "Generated latest.json:"
+          Write-Host $manifest
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $tag = $env:RELEASE_TAG
+          $version = $env:APP_VERSION
+          $commitSha = "${{ github.sha }}"
+          $commitMsg = (git log -1 --pretty=%s)
+          $notes = "### RemotoControl $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Auto-update manifest: ``latest.json`` included."
+
+          $assets = @(
+            "release-out/RemotoControl-$tag-win64.exe",
+            "release-out/RemotoControl-$tag-win64.zip",
+            "release-out/SHA256SUMS.txt",
+            "release-out/latest.json"
+          )
+
+          $exists = $true
+          try {
+            gh release view $tag | Out-Null
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag @assets --clobber
+            gh release edit $tag --title "RemotoControl $tag" --notes $notes --latest
+          } else {
+            gh release create $tag @assets `
+              --target $commitSha `
+              --title "RemotoControl $tag" `
+              --notes $notes `
+              --latest
+          }

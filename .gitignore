@@ -1,0 +1,7 @@
+/target/
+/rustdesk/
+/dist/
+/release-out/
+*.log
+*.toml.local
+easytier-local.toml
