@@ -1,23 +1,19 @@
-# RemotoControl 公网中继服务器极限榨干部署指南（2C2G 200Mbps 峰值）
+# RemotoControl 公网中继服务器极限榨干部署指南（2C2G 200Mbps · 支持 3~5+ 人并发）
 
-针对 **阿里云 2核 2G / 200Mbps 峰值公网带宽**（如轻量应用服务器 `47.108.88.34:11010`），本目录脚本已从「1~4Mbps 保守省流」升级为 **极限吞吐 + 抗高峰争抢丢包** 模式。
+针对 **阿里云 2核 2G / 200Mbps 峰值公网带宽**（如轻量应用服务器 `47.108.88.34:11010`），本目录脚本已针对 **3~5+ 人同时高画质中继并发** 深度调优。
 
-## 1. 200Mbps 共享峰值带宽的特性与应对策略
-阿里云 200Mbps 峰值带宽的特点是：**平时可稳定跑满 100~185Mbps，但晚高峰宿主机资源争抢时会突发限速与丢包**。因此端到端采用协同策略：
-- **服务端主动软整形 (`fq maxrate 185mbit`)**：把出向速率平滑控制在 185Mbps，避免撞上 200Mbps 硬限令牌桶造成整批丢包。
-- **服务端 2C2G 资源拉满**：`CPUQuota=195%`（留 5% 给 SSH/内核中断防失联）、`MemoryMax=1400M`、`Nice=-10`、16MB 收发缓冲、`tcp_slow_start_after_idle=0`（桌面静止几秒后恢复操作零慢启动卡顿）。
-- **客户端高速中继 ABR**：中继起步 `6 Mbps / 60fps`，无拥塞时按 `+20%`（最高 `+4Mbps/1.5s`）快速冲刺至最高 `60 Mbps / 120fps / 原生 2K·4K`；一旦高峰期 RTT 抬升 `>28ms` 立即乘性急刹并锁定当前可用上限，高峰退去 15 秒后自动重新榨干带宽。
+## 1. 多人并发核心优化
+- **整机总带宽软整形 + 按 IP 公平均分 (`cake bandwidth 185mbit triple-isolate` / 自动兜底 `htb + fq_codel`)**：
+  - 彻底防止 3~5 人并发总出向撞上 200Mbps 宿主机硬限速墙而触发全服暴烈丢包；
+  - 1~3 人并发时每人可跑满 `50~60 Mbps`（2K/4K 120fps）；5 人同时并发时自动按 IP 均分每人 `~37 Mbps`（2K 120fps），不会出现一人占满导致他人卡顿。
+- **双核 RPS/RFS 网络软中断均衡**：把网卡收包软中断均匀分摊到 2 颗 CPU 核心，避免 CPU 0 跑满 100% 而 CPU 1 闲置。
+- **2C2G 资源拉满**：`CPUQuota=195%`、`MemoryMax=1400M`、`Nice=-10`、`LimitNOFILE=1048576`、16MB 收发缓冲、`tcp_slow_start_after_idle=0`。
+- **客户端高速中继 ABR 协同**：中继起步 `6 Mbps / 60fps`，无拥塞时按 `+20%` 快速探测至 `60 Mbps / 120fps`；晚高峰丢包或多人抢占导致 RTT 抬升 `>28ms` 时毫秒级急刹并平稳收敛。
 
-## 2. 一键部署脚本
-将 [deploy_relay_ubuntu.sh](deploy_relay_ubuntu.sh) 上传到服务器后执行：
+## 2. 一键部署命令（直接在服务器终端执行）
 
 ```bash
-chmod +x deploy_relay_ubuntu.sh
-# 默认关闭流量熔断（适合 200M 轻量不限流套餐），软整形 185Mbps
-sudo ./deploy_relay_ubuntu.sh
-
-# 若为按量计费 ECS，可按需开启每日流量熔断（例如 100GB/天）
-# sudo DAILY_TX_LIMIT_GB=100 PEAK_RATE_MBIT=185 ./deploy_relay_ubuntu.sh
+curl -fsSL https://raw.githubusercontent.com/AdaSeraph/RemoteControl/main/server/deploy_relay_ubuntu.sh | tr -d '\r' | sudo bash
 ```
 
 > 安全组 / 轻量防火墙务必同时放行 **IPv4 与 IPv6 的 `UDP 11010` 和 `TCP 11010`**。
