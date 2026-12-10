@@ -1849,6 +1849,7 @@ impl RemotoApp {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
+                                    ui.set_max_width((content_w - 210.0).max(220.0));
                                     ui.label(RichText::new("软件版本与自动更新").size(14.0));
                                     let sub_text = match &update_state {
                                         UpdateState::Idle => format!("当前版本 v{APP_VERSION}"),
@@ -1905,7 +1906,12 @@ impl RemotoApp {
                                         | UpdateState::ReadyToRestart { .. } => theme::ACCENT_BLUE,
                                         _ => theme::text_secondary(),
                                     };
-                                    ui.label(RichText::new(sub_text).size(12.0).color(sub_color));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(sub_text).size(12.0).color(sub_color),
+                                        )
+                                        .wrap(),
+                                    );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     match &update_state {
