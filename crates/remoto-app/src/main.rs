@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tray::{TrayController, TrayEvent};
-use updater::{APP_VERSION, AutoUpdater, UpdateState};
+use updater::{APP_VERSION, AutoUpdater, UpdateConfig, UpdateState};
 use video_zerocopy::{CursorKind, EncoderConfig, QualityPreset, VideoCodec};
 
 #[derive(PartialEq, Eq, Clone)]
@@ -84,6 +84,7 @@ struct RemotoApp {
     last_sent_norm: Option<(f32, f32)>,
     loopback_allow_input: bool,
     remote_privacy_on: bool,
+    local_privacy_active: bool,
     remote_super_screen_on: bool,
     super_screen_auto_applied: bool,
     is_fullscreen: bool,
@@ -104,7 +105,8 @@ struct RemotoApp {
 
 impl RemotoApp {
     fn new(cc: &eframe::CreationContext<'_>, start_minimized: bool) -> Self {
-        theme::apply_uu_light_theme(&cc.egui_ctx);
+        let cfg = AppConfig::load();
+        theme::apply_uu_theme(&cc.egui_ctx, cfg.dark_mode);
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -112,7 +114,6 @@ impl RemotoApp {
             .expect("Failed to create Tokio runtime");
         let handle = runtime.handle().clone();
 
-        let cfg = AppConfig::load();
         let displays = list_displays();
         let supported_modes = displays
             .first()
@@ -124,9 +125,16 @@ impl RemotoApp {
             .unwrap_or_else(|| "Windows PC".into());
 
         let host = Arc::new(HostController::new(handle.clone()));
+        host.set_auto_privacy(cfg.auto_privacy_on_controlled);
         let client = Arc::new(ClientController::new(handle.clone(), cc.egui_ctx.clone()));
         let mesh = Arc::new(EmbeddedMeshEngine::new(handle.clone()));
-        let updater = AutoUpdater::new(handle);
+        let updater = AutoUpdater::new(
+            handle,
+            UpdateConfig {
+                manifest_url: cfg.update_manifest_url.clone(),
+                github_token: cfg.update_github_token.clone(),
+            },
+        );
         updater.check_for_updates(true);
         let quit_client = client.clone();
         let quit_host = host.clone();
@@ -173,6 +181,7 @@ impl RemotoApp {
             last_sent_norm: None,
             loopback_allow_input: false,
             remote_privacy_on: false,
+            local_privacy_active: false,
             remote_super_screen_on: false,
             super_screen_auto_applied: false,
             is_fullscreen: false,
@@ -465,6 +474,10 @@ impl RemotoApp {
     fn quit_app_cleanly(&mut self, _ctx: &egui::Context) {
         self.allow_exit = true;
         self.show_close_dialog = false;
+        if self.local_privacy_active {
+            self.local_privacy_active = false;
+            display_vdd::set_monitor_privacy_blank(false);
+        }
         self.release_all_remote_inputs();
         self.client.disconnect();
         self.host.stop();
@@ -506,7 +519,7 @@ impl RemotoApp {
     // ==================== First-Launch Welcome Screen ====================
     fn ui_onboarding(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(theme::BG_SIDEBAR))
+            .frame(egui::Frame::NONE.fill(theme::bg_sidebar()))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(110.0);
@@ -518,13 +531,13 @@ impl RemotoApp {
                                 RichText::new("Remoto 远程")
                                     .size(26.0)
                                     .strong()
-                                    .color(theme::TEXT_PRIMARY),
+                                    .color(theme::text_primary()),
                             );
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new("低延迟高码率 · 办公与游戏远程控制")
                                     .size(13.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                             );
                             ui.add_space(24.0);
                         });
@@ -534,7 +547,7 @@ impl RemotoApp {
                         ui.label(
                             RichText::new("两台电脑输入相同口令即可自动发现并绕过全局 VPN 直连。")
                                 .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
+                                .color(theme::text_secondary()),
                         );
                         ui.add_space(12.0);
 
@@ -577,7 +590,7 @@ impl RemotoApp {
             .exact_height(44.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::BG_SIDEBAR)
+                    .fill(theme::bg_sidebar())
                     .inner_margin(Margin::symmetric(14, 0)),
             )
             .show(ctx, |ui| {
@@ -604,12 +617,12 @@ impl RemotoApp {
                         RichText::new("Remoto远程")
                             .size(14.0)
                             .strong()
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::text_primary()),
                     );
                     ui.label(
                         RichText::new(format!("v{APP_VERSION}"))
                             .size(11.5)
-                            .color(theme::TEXT_SECONDARY),
+                            .color(theme::text_secondary()),
                     );
                     match self.updater.state() {
                         UpdateState::Available(info) => {
@@ -669,7 +682,7 @@ impl RemotoApp {
                         let ccol = if close_resp.hovered() {
                             Color32::WHITE
                         } else {
-                            theme::TEXT_PRIMARY
+                            theme::text_primary()
                         };
                         let cc = cr.center();
                         let cs = Stroke::new(1.4_f32, ccol);
@@ -695,7 +708,7 @@ impl RemotoApp {
                             ui.painter().rect_filled(
                                 xr,
                                 CornerRadius::same(6),
-                                theme::BG_SIDEBAR_ACTIVE,
+                                theme::bg_sidebar_active(),
                             );
                         }
                         let xc = xr.center();
@@ -703,7 +716,7 @@ impl RemotoApp {
                         ui.painter().rect_stroke(
                             box_rect,
                             CornerRadius::same(1),
-                            Stroke::new(1.3_f32, theme::TEXT_PRIMARY),
+                            Stroke::new(1.3_f32, theme::text_primary()),
                             egui::StrokeKind::Middle,
                         );
                         if max_resp.clicked() {
@@ -720,16 +733,43 @@ impl RemotoApp {
                             ui.painter().rect_filled(
                                 mr,
                                 CornerRadius::same(6),
-                                theme::BG_SIDEBAR_ACTIVE,
+                                theme::bg_sidebar_active(),
                             );
                         }
                         let mc = mr.center();
                         ui.painter().line_segment(
                             [egui::pos2(mc.x - 5.0, mc.y), egui::pos2(mc.x + 5.0, mc.y)],
-                            Stroke::new(1.4_f32, theme::TEXT_PRIMARY),
+                            Stroke::new(1.4_f32, theme::text_primary()),
                         );
                         if min_resp.clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+
+                        // Dark / Light theme quick toggle button
+                        let (tr, theme_resp) =
+                            ui.allocate_exact_size(Vec2::new(34.0, 30.0), egui::Sense::click());
+                        if theme_resp.hovered() {
+                            ui.painter().rect_filled(
+                                tr,
+                                CornerRadius::same(6),
+                                theme::bg_sidebar_active(),
+                            );
+                        }
+                        theme::paint_theme_icon(
+                            ui.painter(),
+                            tr.center(),
+                            self.cfg.dark_mode,
+                            theme::text_primary(),
+                        );
+                        let theme_tip = if self.cfg.dark_mode {
+                            "切换浅色模式"
+                        } else {
+                            "切换黑夜模式"
+                        };
+                        if theme_resp.on_hover_text(theme_tip).clicked() {
+                            self.cfg.dark_mode = !self.cfg.dark_mode;
+                            theme::apply_uu_theme(ctx, self.cfg.dark_mode);
+                            let _ = self.cfg.save();
                         }
                     });
                 });
@@ -777,7 +817,7 @@ impl RemotoApp {
             .exact_width(216.0)
             .frame(
                 egui::Frame::NONE
-                    .fill(theme::BG_SIDEBAR)
+                    .fill(theme::bg_sidebar())
                     .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
@@ -792,20 +832,20 @@ impl RemotoApp {
                 theme::paint_devices_icon(
                     ui.painter(),
                     egui::pos2(h1_rect.left() + 10.0, h1_rect.center().y),
-                    theme::TEXT_PRIMARY,
+                    theme::text_primary(),
                 );
                 ui.painter().text(
                     egui::pos2(h1_rect.left() + 26.0, h1_rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     "我的设备",
                     egui::FontId::proportional(14.0),
-                    theme::TEXT_PRIMARY,
+                    theme::text_primary(),
                 );
                 theme::paint_chevron(
                     ui.painter(),
                     egui::pos2(h1_rect.right() - 10.0, h1_rect.center().y),
                     self.sidebar_devices_open,
-                    theme::TEXT_SECONDARY,
+                    theme::text_secondary(),
                 );
                 if h1_resp.clicked() {
                     self.sidebar_devices_open = !self.sidebar_devices_open;
@@ -843,20 +883,20 @@ impl RemotoApp {
                 theme::paint_assist_icon(
                     ui.painter(),
                     egui::pos2(h2_rect.left() + 10.0, h2_rect.center().y),
-                    theme::TEXT_PRIMARY,
+                    theme::text_primary(),
                 );
                 ui.painter().text(
                     egui::pos2(h2_rect.left() + 26.0, h2_rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     "远程协助",
                     egui::FontId::proportional(14.0),
-                    theme::TEXT_PRIMARY,
+                    theme::text_primary(),
                 );
                 theme::paint_chevron(
                     ui.painter(),
                     egui::pos2(h2_rect.right() - 10.0, h2_rect.center().y),
                     self.sidebar_assist_open,
-                    theme::TEXT_SECONDARY,
+                    theme::text_secondary(),
                 );
                 if h2_resp.clicked() {
                     self.sidebar_assist_open = !self.sidebar_assist_open;
@@ -881,7 +921,7 @@ impl RemotoApp {
                         Vec2::new(ui.available_width(), 1.0),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(sep_r, CornerRadius::ZERO, theme::BORDER_LIGHT);
+                    ui.painter().rect_filled(sep_r, CornerRadius::ZERO, theme::border_light());
                 });
             });
     }
@@ -903,7 +943,7 @@ impl RemotoApp {
                 RichText::new(&dev.name)
                     .size(22.0)
                     .strong()
-                    .color(theme::TEXT_PRIMARY),
+                    .color(theme::text_primary()),
             );
             ui.add_space(8.0);
             let meta = if dev.is_self {
@@ -915,7 +955,7 @@ impl RemotoApp {
             } else {
                 format!("{} · 智能中继 {:.0}ms", dev.gpu_label, dev.rtt_ms)
             };
-            ui.label(RichText::new(meta).size(12.0).color(theme::TEXT_SECONDARY));
+            ui.label(RichText::new(meta).size(12.0).color(theme::text_secondary()));
         });
 
         ui.add_space(18.0);
@@ -926,7 +966,7 @@ impl RemotoApp {
 
         egui::Frame::NONE
             .fill(Color32::WHITE)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER_LIGHT))
+            .stroke(Stroke::new(1.0_f32, theme::border_light()))
             .corner_radius(CornerRadius::same(10))
             .show(ui, |ui| {
                 ui.set_width(card_width);
@@ -961,7 +1001,7 @@ impl RemotoApp {
                                         egui::Button::new(
                                             RichText::new("进入桌面")
                                                 .size(14.0)
-                                                .color(theme::TEXT_PRIMARY),
+                                                .color(theme::text_primary()),
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE),
@@ -985,7 +1025,7 @@ impl RemotoApp {
                                         egui::Button::new(
                                             RichText::new(preset_txt)
                                                 .size(14.0)
-                                                .color(theme::TEXT_PRIMARY),
+                                                .color(theme::text_primary()),
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE),
@@ -1011,7 +1051,7 @@ impl RemotoApp {
                                 ui.label(
                                     RichText::new(format!("设备ID：{}", dev.device_code))
                                         .size(13.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                 );
                             });
                         });
@@ -1024,14 +1064,14 @@ impl RemotoApp {
         } else if client_st.connecting {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&client_st.status_text).color(theme::TEXT_SECONDARY));
+                ui.label(RichText::new(&client_st.status_text).color(theme::text_secondary()));
                 if ui.small_button("取消连接").clicked() {
                     self.client.disconnect();
                 }
             });
         } else if !client_st.status_text.is_empty() && !client_st.connected {
             ui.add_space(10.0);
-            ui.label(RichText::new(&client_st.status_text).color(theme::TEXT_SECONDARY));
+            ui.label(RichText::new(&client_st.status_text).color(theme::text_secondary()));
         }
 
         if clicked_enter {
@@ -1045,7 +1085,7 @@ impl RemotoApp {
             RichText::new("全部设备")
                 .size(22.0)
                 .strong()
-                .color(theme::TEXT_PRIMARY),
+                .color(theme::text_primary()),
         );
         ui.add_space(16.0);
 
@@ -1070,7 +1110,7 @@ impl RemotoApp {
                                         RichText::new(&dev.name)
                                             .size(16.0)
                                             .strong()
-                                            .color(theme::TEXT_PRIMARY),
+                                            .color(theme::text_primary()),
                                     );
                                 });
                                 ui.label(
@@ -1079,7 +1119,7 @@ impl RemotoApp {
                                         dev.gpu_label, dev.device_code
                                     ))
                                     .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                                 );
                                 ui.add_space(6.0);
                                 if ui
@@ -1116,7 +1156,7 @@ impl RemotoApp {
             RichText::new("远程协助")
                 .size(22.0)
                 .strong()
-                .color(theme::TEXT_PRIMARY),
+                .color(theme::text_primary()),
         );
         ui.add_space(16.0);
 
@@ -1138,7 +1178,7 @@ impl RemotoApp {
                         ui.label(
                             RichText::new("允许他人远程协助")
                                 .size(13.0)
-                                .color(theme::TEXT_PRIMARY),
+                                .color(theme::text_primary()),
                         );
                     });
                 });
@@ -1154,14 +1194,14 @@ impl RemotoApp {
                         ui.label(
                             RichText::new("本设备ID")
                                 .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
+                                .color(theme::text_secondary()),
                         );
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(self.cfg.formatted_device_code())
                                 .size(24.0)
                                 .strong()
-                                .color(theme::TEXT_PRIMARY),
+                                .color(theme::text_primary()),
                         );
                     });
 
@@ -1171,7 +1211,7 @@ impl RemotoApp {
                         ui.label(
                             RichText::new("连接口令（同个人口令）")
                                 .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
+                                .color(theme::text_secondary()),
                         );
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
@@ -1184,7 +1224,7 @@ impl RemotoApp {
                                 RichText::new(pwd_display)
                                     .size(20.0)
                                     .strong()
-                                    .color(theme::TEXT_PRIMARY),
+                                    .color(theme::text_primary()),
                             );
                             if ui
                                 .button(if self.show_local_password { "隐藏" } else { "显示" })
@@ -1229,7 +1269,7 @@ impl RemotoApp {
                 ui.label(
                     RichText::new("通过其他设备的【设备ID】及【连接口令】启动远程控制")
                         .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                        .color(theme::text_secondary()),
                 );
                 ui.add_space(8.0);
                 ui.separator();
@@ -1238,7 +1278,7 @@ impl RemotoApp {
                 ui.label(
                     RichText::new("伙伴的设备ID / 局域网IP")
                         .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                        .color(theme::text_secondary()),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -1278,7 +1318,7 @@ impl RemotoApp {
                     ui.colored_label(theme::ACCENT_RED, format!("连接失败：{err}"));
                 } else if !client_st.status_text.is_empty() && !client_st.connected {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(&client_st.status_text).color(theme::TEXT_SECONDARY));
+                    ui.label(RichText::new(&client_st.status_text).color(theme::text_secondary()));
                 }
 
                 // Recent connections chips
@@ -1290,7 +1330,7 @@ impl RemotoApp {
                         ui.label(
                             RichText::new("最近连接")
                                 .size(12.0)
-                                .color(theme::TEXT_SECONDARY),
+                                .color(theme::text_secondary()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -1298,7 +1338,7 @@ impl RemotoApp {
                                     egui::Button::new(
                                         RichText::new("清除记录")
                                             .size(12.0)
-                                            .color(theme::TEXT_SECONDARY),
+                                            .color(theme::text_secondary()),
                                     )
                                     .fill(Color32::TRANSPARENT)
                                     .stroke(Stroke::NONE),
@@ -1361,7 +1401,7 @@ impl RemotoApp {
                                     rect,
                                     CornerRadius::same(6),
                                     bg,
-                                    Stroke::new(1.0_f32, theme::BORDER_LIGHT),
+                                    Stroke::new(1.0_f32, theme::border_light()),
                                     egui::StrokeKind::Inside,
                                 );
 
@@ -1371,7 +1411,7 @@ impl RemotoApp {
                                 } else if over_star {
                                     ("☆", Color32::from_rgb(245, 166, 35))
                                 } else {
-                                    ("☆", theme::TEXT_MUTED)
+                                    ("☆", theme::text_muted())
                                 };
                                 ui.painter().text(
                                     egui::pos2(rect.left() + 14.0, rect.center().y),
@@ -1387,15 +1427,15 @@ impl RemotoApp {
                                     egui::Align2::LEFT_CENTER,
                                     item,
                                     egui::FontId::proportional(13.0),
-                                    theme::TEXT_PRIMARY,
+                                    theme::text_primary(),
                                 );
 
                                 // Right crisp painted × button
                                 let xc = egui::pos2(rect.right() - 14.0, rect.center().y);
                                 let x_col = if over_close {
-                                    theme::TEXT_PRIMARY
+                                    theme::text_primary()
                                 } else {
-                                    theme::TEXT_MUTED
+                                    theme::text_muted()
                                 };
                                 let xs = Stroke::new(1.2_f32, x_col);
                                 ui.painter().line_segment(
@@ -1467,7 +1507,7 @@ impl RemotoApp {
             RichText::new("设置")
                 .size(22.0)
                 .strong()
-                .color(theme::TEXT_PRIMARY),
+                .color(theme::text_primary()),
         );
         ui.add_space(14.0);
 
@@ -1489,9 +1529,9 @@ impl RemotoApp {
                                     .size(14.0)
                                     .strong()
                                     .color(if selected {
-                                        theme::TEXT_PRIMARY
+                                        theme::text_primary()
                                     } else {
-                                        theme::TEXT_SECONDARY
+                                        theme::text_secondary()
                                     }),
                             )
                             .selectable(false)
@@ -1550,7 +1590,7 @@ impl RemotoApp {
                                 ui.label(
                                     RichText::new("当被控端为多屏幕且本机为单屏幕时，连接后自动合并为单屏，断开自动原样还原多屏")
                                         .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1575,7 +1615,7 @@ impl RemotoApp {
                             ui.label(
                                 RichText::new("支持最高 120FPS 与 80Mbps，优先使用 NVIDIA/AMD/Intel 硬件编码")
                                     .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -1617,7 +1657,7 @@ impl RemotoApp {
                             });
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("编码格式：").size(12.0).color(theme::TEXT_SECONDARY));
+                                ui.label(RichText::new("编码格式：").size(12.0).color(theme::text_secondary()));
                                 for (c, lbl) in [
                                     (VideoCodec::H264, "H.264"),
                                     (VideoCodec::Hevc, "H.265 (HEVC)"),
@@ -1675,7 +1715,7 @@ impl RemotoApp {
                                         .color(if vigem_ok {
                                             theme::ACCENT_GREEN
                                         } else {
-                                            theme::TEXT_SECONDARY
+                                            theme::text_secondary()
                                         }),
                                 );
                             });
@@ -1702,7 +1742,7 @@ impl RemotoApp {
                                 ui.label(
                                     RichText::new("可选择每次询问、最小化到托盘保持无人值守，或直接彻底退出进程")
                                         .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1737,7 +1777,7 @@ impl RemotoApp {
                                             d.adapter_string, d.width, d.height, d.refresh_hz
                                         ))
                                         .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                     );
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1778,122 +1818,201 @@ impl RemotoApp {
                         ui.add_space(10.0);
                     }
 
-                    // Row 5: 软件版本与自动更新 (GitHub Releases)
-                    let update_state = self.updater.state();
+                    // Row 4.5: 外观主题（黑夜模式）
                     theme::uu_setting_row().show(ui, |ui| {
                         ui.set_width(content_w - 36.0);
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("软件版本与自动更新").size(14.0));
-                                let sub_text = match &update_state {
-                                    UpdateState::Idle => format!("当前版本 v{APP_VERSION}"),
-                                    UpdateState::Checking => {
-                                        format!("当前版本 v{APP_VERSION} · 正在检查更新...")
-                                    }
-                                    UpdateState::UpToDate => {
-                                        format!("当前版本 v{APP_VERSION} · 已是最新版本")
-                                    }
-                                    UpdateState::Available(info) => {
-                                        if info.notes.trim().is_empty() {
-                                            format!(
-                                                "当前版本 v{APP_VERSION} · 发现新版本 v{}",
-                                                info.version
-                                            )
-                                        } else {
-                                            format!(
-                                                "当前版本 v{APP_VERSION} · 新版本 v{}: {}",
-                                                info.version,
-                                                info.notes.lines().next().unwrap_or("").trim()
-                                            )
-                                        }
-                                    }
-                                    UpdateState::Downloading {
-                                        info,
-                                        downloaded,
-                                        total,
-                                    } => {
-                                        let mb = *downloaded as f64 / (1024.0 * 1024.0);
-                                        if let Some(t) = total.filter(|&t| t > 0) {
-                                            let total_mb = t as f64 / (1024.0 * 1024.0);
-                                            let pct = (*downloaded as f64 / t as f64) * 100.0;
-                                            format!(
-                                                "正在下载 v{} ({mb:.1}/{total_mb:.1} MB, {pct:.0}%)",
-                                                info.version
-                                            )
-                                        } else {
-                                            format!("正在下载 v{} ({mb:.1} MB)", info.version)
-                                        }
-                                    }
-                                    UpdateState::ReadyToRestart { info, .. } => {
-                                        format!(
-                                            "新版本 v{} 已下载并校验完成，点击重启即可生效",
-                                            info.version
-                                        )
-                                    }
-                                    UpdateState::Error(msg) => {
-                                        format!("当前版本 v{APP_VERSION} · {msg}")
-                                    }
-                                };
-                                let sub_color = match &update_state {
-                                    UpdateState::Error(_) => theme::ACCENT_RED,
-                                    UpdateState::Available(_) | UpdateState::ReadyToRestart { .. } => {
-                                        theme::ACCENT_BLUE
-                                    }
-                                    _ => theme::TEXT_SECONDARY,
-                                };
-                                ui.label(RichText::new(sub_text).size(12.0).color(sub_color));
+                                ui.label(RichText::new("黑夜模式（深色主题）").size(14.0));
+                                ui.label(
+                                    RichText::new("护眼深色界面，也可随时点击右上角日月图标一键切换")
+                                        .size(12.0)
+                                        .color(theme::text_secondary()),
+                                );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                match &update_state {
-                                    UpdateState::Idle
-                                    | UpdateState::UpToDate
-                                    | UpdateState::Error(_) => {
-                                        if ui.button("检查更新").clicked() {
-                                            self.updater.check_for_updates(false);
+                                if theme::uu_toggle_with_label(ui, &mut self.cfg.dark_mode)
+                                    .changed()
+                                {
+                                    theme::apply_uu_theme(ui.ctx(), self.cfg.dark_mode);
+                                    changed = true;
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(10.0);
+
+                    // Row 5: 软件版本与自动更新 (GitHub Releases / 自建镜像)
+                    let update_state = self.updater.state();
+                    theme::uu_setting_row().show(ui, |ui| {
+                        ui.set_width(content_w - 36.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("软件版本与自动更新").size(14.0));
+                                    let sub_text = match &update_state {
+                                        UpdateState::Idle => format!("当前版本 v{APP_VERSION}"),
+                                        UpdateState::Checking => {
+                                            format!("当前版本 v{APP_VERSION} · 正在检查更新...")
                                         }
-                                    }
-                                    UpdateState::Checking => {
-                                        ui.add_enabled(false, egui::Button::new("检查中..."));
-                                    }
-                                    UpdateState::Available(info) => {
-                                        let info_clone = info.clone();
-                                        let btn = egui::Button::new(
-                                            RichText::new(format!("更新至 v{}", info.version))
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(theme::ACCENT_BLUE);
-                                        if ui.add(btn).clicked() {
-                                            self.updater.start_download(info_clone);
+                                        UpdateState::UpToDate => {
+                                            format!("当前版本 v{APP_VERSION} · 已是最新版本")
                                         }
-                                    }
-                                    UpdateState::Downloading {
-                                        downloaded, total, ..
-                                    } => {
-                                        let frac = total
-                                            .filter(|&t| t > 0)
-                                            .map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0))
-                                            .unwrap_or(0.0);
-                                        ui.add(
-                                            egui::ProgressBar::new(frac)
-                                                .desired_width(140.0)
-                                                .show_percentage(),
-                                        );
-                                    }
-                                    UpdateState::ReadyToRestart { .. } => {
-                                        let btn = egui::Button::new(
-                                            RichText::new("立即重启更新").color(Color32::WHITE),
-                                        )
-                                        .fill(theme::ACCENT_GREEN);
-                                        if ui.add(btn).clicked() {
-                                            let ctx = ui.ctx().clone();
-                                            match self.updater.apply_update_and_spawn_new() {
-                                                Ok(()) => self.quit_app_cleanly(&ctx),
-                                                Err(e) => {
-                                                    self.show_toast(format!("应用更新失败: {e}"));
+                                        UpdateState::Available(info) => {
+                                            if info.notes.trim().is_empty() {
+                                                format!(
+                                                    "当前版本 v{APP_VERSION} · 发现新版本 v{}",
+                                                    info.version
+                                                )
+                                            } else {
+                                                format!(
+                                                    "当前版本 v{APP_VERSION} · 新版本 v{}: {}",
+                                                    info.version,
+                                                    info.notes.lines().next().unwrap_or("").trim()
+                                                )
+                                            }
+                                        }
+                                        UpdateState::Downloading {
+                                            info,
+                                            downloaded,
+                                            total,
+                                        } => {
+                                            let mb = *downloaded as f64 / (1024.0 * 1024.0);
+                                            if let Some(t) = total.filter(|&t| t > 0) {
+                                                let total_mb = t as f64 / (1024.0 * 1024.0);
+                                                let pct = (*downloaded as f64 / t as f64) * 100.0;
+                                                format!(
+                                                    "正在下载 v{} ({mb:.1}/{total_mb:.1} MB, {pct:.0}%)",
+                                                    info.version
+                                                )
+                                            } else {
+                                                format!("正在下载 v{} ({mb:.1} MB)", info.version)
+                                            }
+                                        }
+                                        UpdateState::ReadyToRestart { info, .. } => {
+                                            format!(
+                                                "新版本 v{} 已下载并校验完成，点击重启即可生效",
+                                                info.version
+                                            )
+                                        }
+                                        UpdateState::Error(msg) => {
+                                            format!("当前版本 v{APP_VERSION} · {msg}")
+                                        }
+                                    };
+                                    let sub_color = match &update_state {
+                                        UpdateState::Error(_) => theme::ACCENT_RED,
+                                        UpdateState::Available(_)
+                                        | UpdateState::ReadyToRestart { .. } => theme::ACCENT_BLUE,
+                                        _ => theme::text_secondary(),
+                                    };
+                                    ui.label(RichText::new(sub_text).size(12.0).color(sub_color));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    match &update_state {
+                                        UpdateState::Idle
+                                        | UpdateState::UpToDate
+                                        | UpdateState::Error(_) => {
+                                            if ui.button("检查更新").clicked() {
+                                                self.updater.update_config(UpdateConfig {
+                                                    manifest_url: self
+                                                        .cfg
+                                                        .update_manifest_url
+                                                        .clone(),
+                                                    github_token: self
+                                                        .cfg
+                                                        .update_github_token
+                                                        .clone(),
+                                                });
+                                                self.updater.check_for_updates(false);
+                                            }
+                                        }
+                                        UpdateState::Checking => {
+                                            ui.add_enabled(false, egui::Button::new("检查中..."));
+                                        }
+                                        UpdateState::Available(info) => {
+                                            let info_clone = info.clone();
+                                            let btn = egui::Button::new(
+                                                RichText::new(format!("更新至 v{}", info.version))
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(theme::ACCENT_BLUE);
+                                            if ui.add(btn).clicked() {
+                                                self.updater.start_download(info_clone);
+                                            }
+                                        }
+                                        UpdateState::Downloading {
+                                            downloaded, total, ..
+                                        } => {
+                                            let frac = total
+                                                .filter(|&t| t > 0)
+                                                .map(|t| {
+                                                    (*downloaded as f32 / t as f32).clamp(0.0, 1.0)
+                                                })
+                                                .unwrap_or(0.0);
+                                            ui.add(
+                                                egui::ProgressBar::new(frac)
+                                                    .desired_width(140.0)
+                                                    .show_percentage(),
+                                            );
+                                        }
+                                        UpdateState::ReadyToRestart { .. } => {
+                                            let btn = egui::Button::new(
+                                                RichText::new("立即重启更新")
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(theme::ACCENT_GREEN);
+                                            if ui.add(btn).clicked() {
+                                                let ctx = ui.ctx().clone();
+                                                match self.updater.apply_update_and_spawn_new() {
+                                                    Ok(()) => self.quit_app_cleanly(&ctx),
+                                                    Err(e) => {
+                                                        self.show_toast(format!(
+                                                            "应用更新失败: {e}"
+                                                        ));
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                });
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("更新源(选填):")
+                                        .size(12.0)
+                                        .color(theme::text_secondary()),
+                                );
+                                let url_changed = ui
+                                    .add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.cfg.update_manifest_url,
+                                        )
+                                        .hint_text("留空默认 GitHub，或填自建 latest.json 地址")
+                                        .desired_width(240.0),
+                                    )
+                                    .changed();
+                                ui.label(
+                                    RichText::new("GitHub Token:")
+                                        .size(12.0)
+                                        .color(theme::text_secondary()),
+                                );
+                                let tok_changed = ui
+                                    .add(
+                                        egui::TextEdit::singleline(
+                                            &mut self.cfg.update_github_token,
+                                        )
+                                        .password(true)
+                                        .hint_text("私有仓库选填")
+                                        .desired_width(140.0),
+                                    )
+                                    .changed();
+                                if url_changed || tok_changed {
+                                    self.updater.update_config(UpdateConfig {
+                                        manifest_url: self.cfg.update_manifest_url.clone(),
+                                        github_token: self.cfg.update_github_token.clone(),
+                                    });
+                                    changed = true;
                                 }
                             });
                         });
@@ -1920,6 +2039,49 @@ impl RemotoApp {
                     });
                     ui.add_space(10.0);
 
+                    // Host-side Auto Privacy Mode (被远控端防窥黑屏)
+                    theme::uu_setting_row().show(ui, |ui| {
+                        ui.set_width(content_w - 36.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("被远控时自动防窥黑屏").size(14.0));
+                                ui.label(
+                                    RichText::new("他人控制本机时自动遮蔽本机物理屏幕（远控画面不受影响，断开自动恢复）")
+                                        .size(12.0)
+                                        .color(theme::text_secondary()),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if theme::uu_toggle_with_label(
+                                    ui,
+                                    &mut self.cfg.auto_privacy_on_controlled,
+                                )
+                                .changed()
+                                {
+                                    self.host
+                                        .set_auto_privacy(self.cfg.auto_privacy_on_controlled);
+                                    changed = true;
+                                }
+                                ui.add_space(8.0);
+                                let lbl = if self.local_privacy_active {
+                                    "关闭本机防窥"
+                                } else {
+                                    "测试防窥"
+                                };
+                                if ui.button(lbl).clicked() {
+                                    self.local_privacy_active = !self.local_privacy_active;
+                                    self.host.set_local_privacy_blank(self.local_privacy_active);
+                                    self.show_toast(if self.local_privacy_active {
+                                        "已开启本机防窥黑屏（再次点击或按退出可恢复）"
+                                    } else {
+                                        "已关闭本机防窥黑屏"
+                                    });
+                                }
+                            });
+                        });
+                    });
+                    ui.add_space(10.0);
+
                     theme::uu_setting_row().show(ui, |ui| {
                         ui.set_width(content_w - 36.0);
                         ui.horizontal(|ui| {
@@ -1928,7 +2090,7 @@ impl RemotoApp {
                                 ui.label(
                                     RichText::new("开启后允许对方拖拽发送文件至本机 Downloads\\RemotoControl（单文件上限 10GB）")
                                         .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1953,7 +2115,7 @@ impl RemotoApp {
                             ui.label(
                                 RichText::new("相同口令的设备自动加入私有加密网络并互相发现")
                                     .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -1994,7 +2156,7 @@ impl RemotoApp {
                                 ui.label(
                                     RichText::new("留空时默认使用个人同步口令进行端到端加密鉴权")
                                         .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2024,7 +2186,7 @@ impl RemotoApp {
                             ui.label(
                                 RichText::new("按下以下快捷键时，仅在控制端本地触发对应功能，不会发送到被控端。")
                                     .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                             );
                             ui.add_space(8.0);
                             for (desc, keys) in [
@@ -2058,7 +2220,7 @@ impl RemotoApp {
                             ui.label(
                                 RichText::new("填写你的云服务器地址（如 1.2.3.4:11010 或 tcp://1.2.3.4:11010），支持逗号分隔多个节点")
                                     .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                             );
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
@@ -2105,7 +2267,7 @@ impl RemotoApp {
                                         }
                                     ))
                                     .size(12.0)
-                                    .color(theme::TEXT_SECONDARY),
+                                    .color(theme::text_secondary()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2128,7 +2290,7 @@ impl RemotoApp {
                                 ui.label(
                                     RichText::new(&mesh_st.status_summary)
                                         .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
+                                        .color(theme::text_secondary()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2648,13 +2810,13 @@ impl RemotoApp {
                 ui.label(
                     RichText::new("点击关闭按钮时，您希望执行以下哪项操作？")
                         .size(14.0)
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::text_primary()),
                 );
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("· 最小化到托盘：保持后台无人值守在线，可随时被远程连接\n· 彻底退出：完全关闭主程序与 P2P 引擎进程，不残留后台")
                         .size(12.0)
-                        .color(theme::TEXT_SECONDARY),
+                        .color(theme::text_secondary()),
                 );
                 ui.add_space(10.0);
                 ui.checkbox(
@@ -2825,11 +2987,11 @@ impl eframe::App for RemotoApp {
             self.ui_sidebar(ctx, &devices);
             // Outer shell is BG_SIDEBAR (#F3F5F8); inner white sheet has 12px top-left rounded corner (1:1 UU!)
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(theme::BG_SIDEBAR))
+                .frame(egui::Frame::NONE.fill(theme::bg_sidebar()))
                 .show(ctx, |ui| {
                     egui::Frame::NONE
-                        .fill(theme::BG_MAIN)
-                        .stroke(Stroke::new(1.0_f32, theme::BORDER_LIGHT))
+                        .fill(theme::bg_main())
+                        .stroke(Stroke::new(1.0_f32, theme::border_light()))
                         .corner_radius(CornerRadius {
                             nw: 12,
                             ne: 0,

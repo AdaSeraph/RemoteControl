@@ -1,26 +1,112 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-// 1:1 UU-Remote Light Design System Palette
-pub const BG_MAIN: Color32 = Color32::WHITE;
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(243, 245, 248);
-pub const BG_SIDEBAR_ACTIVE: Color32 = Color32::from_rgb(230, 235, 242);
-pub const BG_CARD: Color32 = Color32::WHITE;
-pub const BG_INPUT: Color32 = Color32::WHITE;
-pub const BORDER_LIGHT: Color32 = Color32::from_rgb(232, 236, 242);
-pub const BORDER_INPUT: Color32 = Color32::from_rgb(212, 218, 226);
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
+static FONTS_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_dark() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
+
+// Dynamic Light/Dark palette accessors
+pub fn bg_main() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(20, 22, 27)
+    } else {
+        Color32::WHITE
+    }
+}
+
+pub fn bg_sidebar() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(15, 17, 21)
+    } else {
+        Color32::from_rgb(243, 245, 248)
+    }
+}
+
+pub fn bg_sidebar_active() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(33, 38, 48)
+    } else {
+        Color32::from_rgb(230, 235, 242)
+    }
+}
+
+pub fn bg_card() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(27, 30, 38)
+    } else {
+        Color32::WHITE
+    }
+}
+
+pub fn bg_input() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(22, 25, 32)
+    } else {
+        Color32::WHITE
+    }
+}
+
+pub fn border_light() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(44, 49, 60)
+    } else {
+        Color32::from_rgb(232, 236, 242)
+    }
+}
+
+pub fn border_input() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(58, 65, 80)
+    } else {
+        Color32::from_rgb(212, 218, 226)
+    }
+}
+
+pub fn accent_blue_light() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(30, 46, 74)
+    } else {
+        Color32::from_rgb(235, 243, 255)
+    }
+}
+
+pub fn text_primary() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(238, 241, 246)
+    } else {
+        Color32::from_rgb(29, 33, 41)
+    }
+}
+
+pub fn text_secondary() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(156, 163, 175)
+    } else {
+        Color32::from_rgb(107, 114, 128)
+    }
+}
+
+pub fn text_muted() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(112, 120, 134)
+    } else {
+        Color32::from_rgb(134, 144, 156)
+    }
+}
 
 pub const ACCENT_BLUE: Color32 = Color32::from_rgb(43, 115, 255);
-pub const ACCENT_BLUE_LIGHT: Color32 = Color32::from_rgb(235, 243, 255);
 pub const ACCENT_GREEN: Color32 = Color32::from_rgb(34, 197, 94);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(229, 72, 77);
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(29, 33, 41);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(107, 114, 128);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(134, 144, 156);
-
-pub fn apply_uu_light_theme(ctx: &egui::Context) {
-    install_chinese_fonts(ctx);
+pub fn apply_uu_theme(ctx: &egui::Context, dark: bool) {
+    DARK_MODE.store(dark, Ordering::Relaxed);
+    if !FONTS_INSTALLED.swap(true, Ordering::SeqCst) {
+        install_chinese_fonts(ctx);
+    }
 
     let mut style = (*ctx.style()).clone();
     style.interaction.selectable_labels = false;
@@ -28,27 +114,43 @@ pub fn apply_uu_light_theme(ctx: &egui::Context) {
     style.spacing.button_padding = Vec2::new(14.0, 7.0);
     style.spacing.window_margin = Margin::same(16);
 
-    let mut v = egui::Visuals::light();
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    v.window_fill = BG_MAIN;
-    v.panel_fill = BG_MAIN;
-    v.faint_bg_color = BG_SIDEBAR;
-    v.extreme_bg_color = BG_INPUT;
-    v.override_text_color = Some(TEXT_PRIMARY);
+    v.window_fill = bg_main();
+    v.panel_fill = bg_main();
+    v.faint_bg_color = bg_sidebar();
+    v.extreme_bg_color = bg_input();
+    v.override_text_color = Some(text_primary());
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
 
-    v.widgets.noninteractive.bg_fill = BG_CARD;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_LIGHT);
+    v.widgets.noninteractive.bg_fill = bg_card();
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border_light());
     v.widgets.noninteractive.corner_radius = CornerRadius::same(6);
 
-    v.widgets.inactive.bg_fill = Color32::WHITE;
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(245, 247, 250);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_INPUT);
+    v.widgets.inactive.bg_fill = bg_input();
+    v.widgets.inactive.weak_bg_fill = if dark {
+        Color32::from_rgb(34, 38, 48)
+    } else {
+        Color32::from_rgb(245, 247, 250)
+    };
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border_input());
     v.widgets.inactive.corner_radius = CornerRadius::same(6);
 
-    v.widgets.hovered.bg_fill = Color32::from_rgb(243, 246, 252);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(236, 241, 249);
+    v.widgets.hovered.bg_fill = if dark {
+        Color32::from_rgb(40, 46, 58)
+    } else {
+        Color32::from_rgb(243, 246, 252)
+    };
+    v.widgets.hovered.weak_bg_fill = if dark {
+        Color32::from_rgb(44, 51, 65)
+    } else {
+        Color32::from_rgb(236, 241, 249)
+    };
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
     v.widgets.hovered.corner_radius = CornerRadius::same(6);
 
@@ -57,7 +159,7 @@ pub fn apply_uu_light_theme(ctx: &egui::Context) {
     v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
     v.widgets.active.corner_radius = CornerRadius::same(6);
 
-    v.selection.bg_fill = ACCENT_BLUE_LIGHT;
+    v.selection.bg_fill = accent_blue_light();
     v.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
 
     style.visuals = v;
@@ -66,16 +168,16 @@ pub fn apply_uu_light_theme(ctx: &egui::Context) {
 
 pub fn uu_card() -> egui::Frame {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
+        .fill(bg_card())
+        .stroke(Stroke::new(1.0_f32, border_light()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(18))
 }
 
 pub fn uu_setting_row() -> egui::Frame {
     egui::Frame::NONE
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_LIGHT))
+        .fill(bg_card())
+        .stroke(Stroke::new(1.0_f32, border_light()))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(18, 14))
 }
@@ -94,13 +196,18 @@ pub fn primary_button(text: impl Into<String>, min_size: Vec2) -> egui::Button<'
 }
 
 pub fn disabled_button(text: impl Into<String>, min_size: Vec2) -> egui::Button<'static> {
+    let fill = if is_dark() {
+        Color32::from_rgb(64, 70, 82)
+    } else {
+        Color32::from_rgb(185, 191, 200)
+    };
     egui::Button::new(
         RichText::new(text.into())
             .color(Color32::WHITE)
             .strong()
             .size(14.0),
     )
-    .fill(Color32::from_rgb(185, 191, 200))
+    .fill(fill)
     .stroke(Stroke::NONE)
     .corner_radius(CornerRadius::same(6))
     .min_size(min_size)
@@ -118,12 +225,18 @@ pub fn danger_button(text: impl Into<String>) -> egui::Button<'static> {
     .corner_radius(CornerRadius::same(6))
 }
 
-/// UU-Remote style black pill with green dot (`● 在线`) or grey pill (`离线`).
+/// UU-Remote style pill with green dot (`● 在线`) or grey pill (`离线`).
 pub fn status_pill(ui: &mut egui::Ui, online: bool) {
     let (bg, txt_col, label) = if online {
-        (TEXT_PRIMARY, Color32::WHITE, "在线")
+        if is_dark() {
+            (Color32::from_rgb(31, 56, 44), ACCENT_GREEN, "在线")
+        } else {
+            (text_primary(), Color32::WHITE, "在线")
+        }
+    } else if is_dark() {
+        (Color32::from_rgb(44, 49, 60), text_secondary(), "离线")
     } else {
-        (Color32::from_rgb(229, 231, 235), TEXT_SECONDARY, "离线")
+        (Color32::from_rgb(229, 231, 235), text_secondary(), "离线")
     };
     egui::Frame::NONE
         .fill(bg)
@@ -149,7 +262,7 @@ pub fn uu_toggle_with_label(ui: &mut egui::Ui, on: &mut bool) -> egui::Response 
         ui.label(
             RichText::new(if *on { "开" } else { "关" })
                 .size(13.0)
-                .color(TEXT_PRIMARY),
+                .color(text_primary()),
         );
         resp_out = Some(uu_toggle(ui, on));
     });
@@ -170,6 +283,8 @@ pub fn uu_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let radius = 0.5 * rect.height();
     let bg = if *on {
         ACCENT_BLUE
+    } else if is_dark() {
+        Color32::from_rgb(64, 71, 86)
     } else {
         Color32::from_rgb(209, 213, 219)
     };
@@ -184,7 +299,7 @@ pub fn uu_toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 /// UU-Remote style light-blue keyboard shortcut keycap pill (`Ctrl`, `Alt`, `F`).
 pub fn keycap_pill(ui: &mut egui::Ui, key: &str) {
     egui::Frame::NONE
-        .fill(ACCENT_BLUE_LIGHT)
+        .fill(accent_blue_light())
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
@@ -213,7 +328,7 @@ pub fn paint_devices_icon(painter: &egui::Painter, center: egui::Pos2, color: Co
         s,
     );
     let r2 = egui::Rect::from_center_size(egui::pos2(center.x + 3.5, center.y + 1.5), Vec2::new(6.0, 5.5));
-    painter.rect_filled(r2, CornerRadius::same(1), BG_SIDEBAR);
+    painter.rect_filled(r2, CornerRadius::same(1), bg_sidebar());
     painter.rect_stroke(r2, CornerRadius::same(1), s, egui::StrokeKind::Middle);
 }
 
@@ -239,40 +354,54 @@ pub fn paint_gear_icon(painter: &egui::Painter, center: egui::Pos2, color: Color
     }
 }
 
+/// Vector-painted sun/moon theme toggle icon for titlebar.
+pub fn paint_theme_icon(painter: &egui::Painter, center: egui::Pos2, dark: bool, color: Color32) {
+    let s = Stroke::new(1.35_f32, color);
+    if dark {
+        // Sun icon (click to switch to Light)
+        painter.circle_stroke(center, 3.2, s);
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let p1 = egui::pos2(center.x + a.cos() * 5.0, center.y + a.sin() * 5.0);
+            let p2 = egui::pos2(center.x + a.cos() * 6.6, center.y + a.sin() * 6.6);
+            painter.line_segment([p1, p2], s);
+        }
+    } else {
+        // Crescent moon icon (click to switch to Dark)
+        painter.circle_filled(center, 5.2, color);
+        painter.circle_filled(egui::pos2(center.x + 2.4, center.y - 1.8), 4.5, bg_sidebar());
+    }
+}
+
 /// Original minimalist Remoto brand emblem: rounded electric-indigo badge with clean white link-bolt mark.
 pub fn paint_brand_logo(painter: &egui::Painter, center: egui::Pos2) {
     let badge = egui::Rect::from_center_size(center, Vec2::splat(20.0));
     painter.rect_filled(badge, CornerRadius::same(6), Color32::from_rgb(37, 99, 235));
-    // Clean geometric white "R" / remote-link arc + node dot
     let s = Stroke::new(1.8_f32, Color32::WHITE);
-    // Outer open ring representing remote connection
     painter.circle_stroke(egui::pos2(center.x - 1.0, center.y), 5.2, s);
-    // Accent link dot on top-right
     painter.circle_filled(
         egui::pos2(center.x + 4.8, center.y - 4.2),
         2.3,
         Color32::from_rgb(56, 224, 196),
     );
-    // Inner core dot
     painter.circle_filled(egui::pos2(center.x - 1.0, center.y), 1.8, Color32::WHITE);
 }
 
 /// Crisp Windows 11 4-pane tile icon variant for Windows device rows.
 pub fn paint_device_badge(painter: &egui::Painter, center: egui::Pos2, online: bool) {
     let c1 = if online {
-        Color32::from_rgb(0, 120, 212) // Windows Fluent Blue
+        Color32::from_rgb(0, 120, 212)
     } else {
-        Color32::from_rgb(176, 184, 196)
+        Color32::from_rgb(130, 138, 150)
     };
     let c2 = if online {
-        Color32::from_rgb(28, 151, 234) // Lighter Fluent Blue highlight
+        Color32::from_rgb(28, 151, 234)
     } else {
-        Color32::from_rgb(192, 200, 210)
+        Color32::from_rgb(150, 158, 170)
     };
     let tile = Vec2::splat(6.8);
     let gap = 1.6;
     let half = tile.x * 0.5 + gap * 0.5;
-    // 2x2 separated Windows 11 panes
     for (dx, dy, col) in [
         (-half, -half, c2),
         (half, -half, c1),
@@ -301,7 +430,7 @@ pub fn sidebar_item(
 
     if selected {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), BG_SIDEBAR_ACTIVE);
+            .rect_filled(rect, CornerRadius::same(6), bg_sidebar_active());
         let bar = egui::Rect::from_min_size(
             egui::pos2(rect.left() - 6.0, rect.center().y - 9.0),
             Vec2::new(3.0, 18.0),
@@ -309,11 +438,13 @@ pub fn sidebar_item(
         ui.painter()
             .rect_filled(bar, CornerRadius::same(2), ACCENT_BLUE);
     } else if hovered {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(6),
-            Color32::from_rgba_unmultiplied(220, 226, 236, 150),
-        );
+        let hover_bg = if is_dark() {
+            Color32::from_rgba_unmultiplied(45, 52, 66, 180)
+        } else {
+            Color32::from_rgba_unmultiplied(220, 226, 236, 150)
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), hover_bg);
     }
 
     let mut x = rect.left() + 10.0;
@@ -321,7 +452,7 @@ pub fn sidebar_item(
         let dot_col = if is_on {
             ACCENT_GREEN
         } else {
-            Color32::from_rgb(180, 188, 200)
+            Color32::from_rgb(150, 158, 170)
         };
         ui.painter()
             .circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.0, dot_col);
@@ -329,18 +460,18 @@ pub fn sidebar_item(
         paint_device_badge(ui.painter(), egui::pos2(x + 8.0, rect.center().y), is_on);
         x += 24.0;
     } else if is_settings {
-        paint_gear_icon(ui.painter(), egui::pos2(x + 7.0, rect.center().y), TEXT_PRIMARY);
+        paint_gear_icon(ui.painter(), egui::pos2(x + 7.0, rect.center().y), text_primary());
         x += 22.0;
     } else {
         x += 6.0;
     }
 
     let txt_col = if selected {
-        TEXT_PRIMARY
+        text_primary()
     } else if online_dot == Some(false) {
-        TEXT_MUTED
+        text_muted()
     } else {
-        TEXT_PRIMARY
+        text_primary()
     };
     ui.painter().text(
         egui::pos2(x, rect.center().y),

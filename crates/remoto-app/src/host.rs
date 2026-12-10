@@ -49,6 +49,8 @@ pub struct HostController {
     active_stop: std::sync::Mutex<Arc<AtomicBool>>,
     /// Handle to the active listener task so a restart awaits socket release before rebinding.
     listener_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// When true, automatically engages `WDA_EXCLUDEFROMCAPTURE` black privacy curtain whenever a remote client connects.
+    auto_privacy: Arc<AtomicBool>,
     pub stats: Arc<Mutex<HostStats>>,
     runtime: tokio::runtime::Handle,
 }
@@ -58,9 +60,23 @@ impl HostController {
         Self {
             active_stop: std::sync::Mutex::new(Arc::new(AtomicBool::new(true))),
             listener_task: Arc::new(Mutex::new(None)),
+            auto_privacy: Arc::new(AtomicBool::new(false)),
             stats: Arc::new(Mutex::new(HostStats::default())),
             runtime,
         }
+    }
+
+    pub fn set_auto_privacy(&self, enabled: bool) {
+        self.auto_privacy.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_local_privacy_blank(&self, blank: bool) {
+        set_monitor_privacy_blank(blank);
+        let stats = self.stats.clone();
+        self.runtime.spawn(async move {
+            let mut s = stats.lock().await;
+            s.privacy_blank = blank;
+        });
     }
 
     pub fn start(
@@ -81,6 +97,7 @@ impl HostController {
 
         let stats = self.stats.clone();
         let listener_slot = self.listener_task.clone();
+        let auto_privacy = self.auto_privacy.clone();
         let rt_handle = self.runtime.clone();
 
         let handle = self.runtime.spawn(async move {
@@ -170,6 +187,7 @@ impl HostController {
                 let stats_clone = stats.clone();
                 let global_stop_clone = my_stop.clone();
                 let active_slot = active_session_stop.clone();
+                let auto_privacy_clone = auto_privacy.clone();
                 let fail_map = auth_failures.clone();
                 let sem_clone = handshake_sem.clone();
                 let session_rt = rt_handle.clone();
@@ -239,6 +257,7 @@ impl HostController {
                         peer_addr,
                         cfg_clone,
                         allow_file_transfer,
+                        auto_privacy_clone,
                         stats_clone.clone(),
                         global_stop_clone,
                         session_stop,
@@ -327,6 +346,7 @@ async fn handle_authenticated_session(
     peer_addr: SocketAddr,
     mut initial_config: EncoderConfig,
     allow_file_transfer: bool,
+    auto_privacy: Arc<AtomicBool>,
     stats: Arc<Mutex<HostStats>>,
     global_stop: Arc<AtomicBool>,
     session_stop: Arc<AtomicBool>,
@@ -335,6 +355,14 @@ async fn handle_authenticated_session(
     let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "RemotoHost".to_string());
     let client_hello = authed.client_hello.clone();
     let is_relay = client_hello.is_relay;
+
+    // Host-side Auto Privacy Mode: automatically blank physical monitors when a remote controller connects
+    // (skip pure loopback self-tests so local testing doesn't accidentally black out the user's own screen).
+    if auto_privacy.load(Ordering::Relaxed) && !peer_addr.ip().is_loopback() {
+        set_monitor_privacy_blank(true);
+        let mut s = stats.lock().await;
+        s.privacy_blank = true;
+    }
 
     // Apply client's link budget BEFORE creating encoder so opening frames never burst beyond server capacity.
     if is_relay {

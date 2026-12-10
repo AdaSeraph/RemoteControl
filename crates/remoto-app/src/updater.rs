@@ -12,6 +12,12 @@ const LATEST_MANIFEST_URL: &str =
 const GITHUB_API_LATEST_URL: &str =
     "https://api.github.com/repos/AdaSeraph/RemoteControl/releases/latest";
 
+#[derive(Debug, Clone, Default)]
+pub struct UpdateConfig {
+    pub manifest_url: String,
+    pub github_token: String,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct UpdateInfo {
@@ -21,6 +27,8 @@ pub struct UpdateInfo {
     pub download_url: String,
     pub sha256: Option<String>,
     pub published_at: String,
+    /// When true, download uses GitHub Asset API (`Accept: application/octet-stream` + Bearer token)
+    pub use_github_asset_api: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -69,20 +77,27 @@ struct GitHubRelease {
 #[derive(Debug, Deserialize)]
 struct GitHubAsset {
     name: String,
+    url: String,
     browser_download_url: String,
 }
 
 pub struct AutoUpdater {
     state: Arc<Mutex<UpdateState>>,
+    config: Arc<Mutex<UpdateConfig>>,
     handle: tokio::runtime::Handle,
 }
 
 impl AutoUpdater {
-    pub fn new(handle: tokio::runtime::Handle) -> Self {
+    pub fn new(handle: tokio::runtime::Handle, initial_cfg: UpdateConfig) -> Self {
         Self {
             state: Arc::new(Mutex::new(UpdateState::Idle)),
+            config: Arc::new(Mutex::new(initial_cfg)),
             handle,
         }
+    }
+
+    pub fn update_config(&self, cfg: UpdateConfig) {
+        *self.config.lock().unwrap() = cfg;
     }
 
     pub fn state(&self) -> UpdateState {
@@ -106,8 +121,9 @@ impl AutoUpdater {
         }
 
         let state = self.state.clone();
+        let cfg = self.config.lock().unwrap().clone();
         self.handle.spawn(async move {
-            match fetch_latest_update().await {
+            match fetch_latest_update(&cfg).await {
                 Ok(info) => {
                     let mut st = state.lock().unwrap();
                     if is_newer(&info.version, APP_VERSION) {
@@ -153,8 +169,9 @@ impl AutoUpdater {
         }
 
         let state = self.state.clone();
+        let cfg = self.config.lock().unwrap().clone();
         self.handle.spawn(async move {
-            match download_and_verify(&info, &state).await {
+            match download_and_verify(&info, &cfg, &state).await {
                 Ok(staged_path) => {
                     let mut st = state.lock().unwrap();
                     *st = UpdateState::ReadyToRestart { info, staged_path };
@@ -190,8 +207,6 @@ impl AutoUpdater {
             let _ = std::fs::remove_file(&backup_exe);
         }
 
-        // On Windows, a running executable can be renamed out of the way, allowing the new binary
-        // to take its exact original path immediately.
         std::fs::rename(&current_exe, &backup_exe).with_context(|| {
             format!(
                 "无法备份当前程序 {} -> {}",
@@ -201,7 +216,6 @@ impl AutoUpdater {
         })?;
 
         if let Err(e) = std::fs::rename(&staged_path, &current_exe) {
-            // Roll back on failure so the user is never left without an executable.
             let _ = std::fs::rename(&backup_exe, &current_exe);
             return Err(e).with_context(|| {
                 format!(
@@ -235,38 +249,65 @@ fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client> {
         .context("创建 HTTP 客户端失败")
 }
 
-async fn fetch_latest_update() -> Result<UpdateInfo> {
-    let client = build_http_client(15)?;
+async fn fetch_manifest_url(client: &reqwest::Client, url: &str) -> Result<UpdateInfo> {
+    let resp = client.get(url).send().await.context("连接更新源失败")?;
+    if !resp.status().is_success() {
+        bail!("更新源返回状态码 {}", resp.status());
+    }
+    let manifest: LatestManifest = resp.json().await.context("解析 latest.json 失败")?;
+    let version = manifest.version.trim().trim_start_matches('v').to_string();
+    let tag = if manifest.tag.is_empty() {
+        format!("v{version}")
+    } else {
+        manifest.tag
+    };
+    Ok(UpdateInfo {
+        version,
+        tag,
+        notes: manifest.notes,
+        download_url: manifest.download_url,
+        sha256: manifest.sha256.filter(|s| !s.trim().is_empty()),
+        published_at: manifest.published_at,
+        use_github_asset_api: false,
+    })
+}
 
-    // 1. Prefer direct static manifest asset on GitHub Releases (no API rate limits)
-    if let Ok(resp) = client.get(LATEST_MANIFEST_URL).send().await
-        && resp.status().is_success()
-        && let Ok(manifest) = resp.json::<LatestManifest>().await
-    {
-        let version = manifest.version.trim().trim_start_matches('v').to_string();
-        let tag = if manifest.tag.is_empty() {
-            format!("v{version}")
-        } else {
-            manifest.tag
-        };
-        return Ok(UpdateInfo {
-            version,
-            tag,
-            notes: manifest.notes,
-            download_url: manifest.download_url,
-            sha256: manifest.sha256.filter(|s| !s.trim().is_empty()),
-            published_at: manifest.published_at,
-        });
+async fn fetch_latest_update(cfg: &UpdateConfig) -> Result<UpdateInfo> {
+    let client = build_http_client(15)?;
+    let custom_url = cfg.manifest_url.trim();
+    let token = cfg.github_token.trim();
+
+    // 1. Custom self-hosted / mirror update manifest URL (fastest in China & works for private repos!)
+    if !custom_url.is_empty() {
+        return fetch_manifest_url(&client, custom_url).await;
     }
 
-    // 2. Fallback to GitHub Releases REST API
-    let resp = client
-        .get(GITHUB_API_LATEST_URL)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .context("连接 GitHub 失败")?;
+    // 2. Public GitHub Releases direct static manifest (only when no private token is configured)
+    if token.is_empty()
+        && let Ok(info) = fetch_manifest_url(&client, LATEST_MANIFEST_URL).await
+    {
+        return Ok(info);
+    }
 
+    // 3. GitHub Releases REST API (supports both public repos and private repos with Bearer token)
+    let mut req = client
+        .get(GITHUB_API_LATEST_URL)
+        .header("Accept", "application/vnd.github+json");
+    if !token.is_empty() {
+        req = req.header("Authorization", format!("Bearer {token}"));
+    }
+    let resp = req.send().await.context("连接 GitHub 失败")?;
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        if token.is_empty() {
+            bail!("GitHub 返回 404（仓库为私有或无公开 Release）：请将仓库设为 Public，或在下方填写 GitHub Token / 自建更新源");
+        } else {
+            bail!("GitHub 返回 404：请检查 Token 是否具备 repo 读取权限，或仓库是否已有 Release");
+        }
+    }
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("GitHub Token 无效或已过期 (401)");
+    }
     if !resp.status().is_success() {
         bail!("GitHub 返回状态码 {}", resp.status());
     }
@@ -278,32 +319,67 @@ async fn fetch_latest_update() -> Result<UpdateInfo> {
         .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
         .context("最新 Release 中未找到 .exe 安装包")?;
 
+    // If latest.json exists in the release, try fetching its SHA-256 (even for private repos via Asset API!)
+    let mut sha256: Option<String> = None;
+    let mut notes = release.body.unwrap_or_default();
+    if let Some(manifest_asset) = release.assets.iter().find(|a| a.name == "latest.json") {
+        let mut mreq = client.get(if token.is_empty() {
+            &manifest_asset.browser_download_url
+        } else {
+            &manifest_asset.url
+        });
+        if !token.is_empty() {
+            mreq = mreq
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Accept", "application/octet-stream");
+        }
+        if let Ok(mresp) = mreq.send().await
+            && mresp.status().is_success()
+            && let Ok(m) = mresp.json::<LatestManifest>().await
+        {
+            sha256 = m.sha256.filter(|s| !s.trim().is_empty());
+            if !m.notes.trim().is_empty() {
+                notes = m.notes;
+            }
+        }
+    }
+
     let version = release
         .tag_name
         .trim()
         .trim_start_matches('v')
         .to_string();
+    let use_asset_api = !token.is_empty();
 
     Ok(UpdateInfo {
         version,
         tag: release.tag_name,
-        notes: release.body.unwrap_or_default(),
-        download_url: exe_asset.browser_download_url.clone(),
-        sha256: None,
+        notes,
+        download_url: if use_asset_api {
+            exe_asset.url.clone()
+        } else {
+            exe_asset.browser_download_url.clone()
+        },
+        sha256,
         published_at: release.published_at.unwrap_or_default(),
+        use_github_asset_api: use_asset_api,
     })
 }
 
 async fn download_and_verify(
     info: &UpdateInfo,
+    cfg: &UpdateConfig,
     state: &Arc<Mutex<UpdateState>>,
 ) -> Result<PathBuf> {
     let client = build_http_client(300)?;
-    let resp = client
-        .get(&info.download_url)
-        .send()
-        .await
-        .context("下载请求失败")?;
+    let mut req = client.get(&info.download_url);
+    let token = cfg.github_token.trim();
+    if info.use_github_asset_api && !token.is_empty() {
+        req = req
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/octet-stream");
+    }
+    let resp = req.send().await.context("下载请求失败")?;
 
     if !resp.status().is_success() {
         bail!("下载返回状态码 {}", resp.status());
@@ -352,7 +428,11 @@ async fn download_and_verify(
             .collect();
         if !actual_hex.eq_ignore_ascii_case(expected.trim()) {
             let _ = std::fs::remove_file(&staged_path);
-            bail!("SHA-256 校验失败 (期望 {}, 实际 {})", expected.trim(), actual_hex);
+            bail!(
+                "SHA-256 校验失败 (期望 {}, 实际 {})",
+                expected.trim(),
+                actual_hex
+            );
         }
     }
 

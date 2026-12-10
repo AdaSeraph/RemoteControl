@@ -44,6 +44,18 @@ pub struct AppConfig {
     /// Custom self-hosted or community EasyTier bootstrap/relay server URI (e.g. "tcp://1.2.3.4:11010")
     #[serde(default)]
     pub custom_relay_server: String,
+    /// Dark mode UI theme toggle
+    #[serde(default)]
+    pub dark_mode: bool,
+    /// Host-side auto privacy curtain: automatically blank physical monitors when remotely controlled
+    #[serde(default)]
+    pub auto_privacy_on_controlled: bool,
+    /// Optional custom auto-update manifest URL (e.g. "http://47.108.88.34:18080/latest.json")
+    #[serde(default)]
+    pub update_manifest_url: String,
+    /// Optional GitHub Personal Access Token for private repository auto-updates
+    #[serde(default)]
+    pub update_github_token: String,
     #[serde(default)]
     pub recent_connections: Vec<String>,
     #[serde(default)]
@@ -73,6 +85,10 @@ impl Default for AppConfig {
             close_behavior: CloseBehavior::Ask,
             super_screen_auto_single: false,
             custom_relay_server: "47.108.88.34:11010".to_string(),
+            dark_mode: false,
+            auto_privacy_on_controlled: false,
+            update_manifest_url: String::new(),
+            update_github_token: String::new(),
             recent_connections: Vec::new(),
             favorite_connections: Vec::new(),
         }
