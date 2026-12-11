@@ -707,7 +707,7 @@ index 6440e55..cec71bb 100644
    }
 diff --git a/flutter/lib/desktop/pages/remoto_uu_shell.dart b/flutter/lib/desktop/pages/remoto_uu_shell.dart
 new file mode 100644
-index 0000000..781002d
+index 0000000..1b39ba4
 --- /dev/null
 +++ b/flutter/lib/desktop/pages/remoto_uu_shell.dart
 @@ -0,0 +1,2546 @@
@@ -717,7 +717,7 @@ index 0000000..781002d
 +
 +import 'package:flutter/material.dart';
 +import 'package:flutter/services.dart';
-+import 'package:flutter_hbb/common.dart';
++import 'package:flutter_hbb/common.dart' hide Dialog;
 +import 'package:flutter_hbb/consts.dart';
 +import 'package:flutter_hbb/mobile/widgets/dialog.dart' show showServerSettings;
 +import 'package:flutter_hbb/models/peer_model.dart';
