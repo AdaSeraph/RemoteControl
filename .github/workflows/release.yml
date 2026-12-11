@@ -154,7 +154,7 @@ jobs:
           cd rustdesk
           cargo build --locked --features hwcodec,vram,flutter --lib --release
           cd flutter
-          flutter build windows --release
+          flutter build windows --release --dart-define=APP_VERSION=$env:APP_VERSION
           cd ..
           $rel = "flutter/build/windows/x64/runner/Release"
           if (Test-Path "target/release/dylib_virtual_display.dll") {

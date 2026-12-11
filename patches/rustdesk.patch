@@ -1,5 +1,5 @@
 diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
-index ec7ab98..cd1abd9 100644
+index ec7ab98..a9e5c90 100644
 --- a/flutter/lib/common.dart
 +++ b/flutter/lib/common.dart
 @@ -167,31 +167,31 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
@@ -219,6 +219,19 @@ index ec7ab98..cd1abd9 100644
      visualDensity: VisualDensity.adaptivePlatformDensity,
      tabBarTheme: const TabBarTheme(
        labelColor: Colors.white70,
+@@ -624,8 +641,11 @@ class MyTheme {
+         return ThemeMode.light;
+       case "dark":
+         return ThemeMode.dark;
+-      default:
++      case "system":
+         return ThemeMode.system;
++      default:
++        // Default to crisp UU-style Light mode on fresh install.
++        return ThemeMode.light;
+     }
+   }
+ }
 diff --git a/flutter/lib/consts.dart b/flutter/lib/consts.dart
 index 3064a91..247b5b2 100644
 --- a/flutter/lib/consts.dart
@@ -575,8 +588,3373 @@ index 77d445f..2bc0aec 100644
  }
  
  // ignore: non_constant_identifier_names
+diff --git a/flutter/lib/desktop/pages/desktop_tab_page.dart b/flutter/lib/desktop/pages/desktop_tab_page.dart
+index 6440e55..cec71bb 100644
+--- a/flutter/lib/desktop/pages/desktop_tab_page.dart
++++ b/flutter/lib/desktop/pages/desktop_tab_page.dart
+@@ -3,12 +3,12 @@ import 'package:flutter_hbb/common.dart';
+ import 'package:flutter_hbb/consts.dart';
+ import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
++import 'package:flutter_hbb/desktop/pages/remoto_uu_shell.dart';
+ import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+ import 'package:flutter_hbb/models/platform_model.dart';
+ import 'package:flutter_hbb/models/state_model.dart';
+ import 'package:get/get.dart';
+ import 'package:window_manager/window_manager.dart';
+-// import 'package:flutter/services.dart';
+ 
+ import '../../common/shared_state.dart';
+ 
+@@ -20,6 +20,27 @@ class DesktopTabPage extends StatefulWidget {
+ 
+   static void onAddSetting(
+       {SettingsTabKey initialPage = SettingsTabKey.general}) {
++    if (Get.isRegistered<RemotoShellController>()) {
++      int idx = 0;
++      switch (initialPage) {
++        case SettingsTabKey.safety:
++          idx = 1;
++          break;
++        case SettingsTabKey.display:
++          idx = 2;
++          break;
++        case SettingsTabKey.network:
++          idx = 3;
++          break;
++        case SettingsTabKey.about:
++          idx = 4;
++          break;
++        default:
++          idx = 0;
++      }
++      Get.find<RemotoShellController>().openSettings(idx);
++      return;
++    }
+     try {
+       DesktopTabController tabController = Get.find<DesktopTabController>();
+       tabController.add(TabInfo(
+@@ -52,67 +73,24 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
+         page: DesktopHomePage(
+           key: const ValueKey(kTabLabelHomePage),
+         )));
+-    if (bind.isIncomingOnly()) {
+-      tabController.onSelected = (key) {
+-        if (key == kTabLabelHomePage) {
+-          windowManager.setSize(getIncomingOnlyHomeSize());
+-          setResizable(false);
+-        } else {
+-          windowManager.setSize(getIncomingOnlySettingsSize());
+-          setResizable(true);
+-        }
+-      };
+-    }
+   }
+ 
+-  @override
+-  void initState() {
+-    super.initState();
+-    // HardwareKeyboard.instance.addHandler(_handleKeyEvent);
+-  }
+-
+-  /*
+-  bool _handleKeyEvent(KeyEvent event) {
+-    if (!mouseIn && event is KeyDownEvent) {
+-      print('key down: ${event.logicalKey}');
+-      shouldBeBlocked(_block, canBeBlocked);
+-    }
+-    return false; // allow it to propagate
+-  }
+-  */
+-
+   @override
+   void dispose() {
+-    // HardwareKeyboard.instance.removeHandler(_handleKeyEvent);
+     Get.delete<DesktopTabController>();
+-
+     super.dispose();
+   }
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final tabWidget = Container(
+-        child: Scaffold(
+-            backgroundColor: Theme.of(context).colorScheme.background,
+-            body: DesktopTab(
+-              controller: tabController,
+-              tail: Offstage(
+-                offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
+-                child: ActionIcon(
+-                  message: 'Settings',
+-                  icon: IconFont.menu,
+-                  onTap: DesktopTabPage.onAddSetting,
+-                  isClose: false,
+-                ),
+-              ),
+-            )));
++    final shellWidget = const RemotoMainShell();
+     return isMacOS || kUseCompatibleUiMode
+-        ? tabWidget
++        ? shellWidget
+         : Obx(
+             () => DragToResizeArea(
+               resizeEdgeSize: stateGlobal.resizeEdgeSize.value,
+               enableResizeEdges: windowManagerEnableResizeEdges,
+-              child: tabWidget,
++              child: shellWidget,
+             ),
+           );
+   }
+diff --git a/flutter/lib/desktop/pages/remoto_uu_shell.dart b/flutter/lib/desktop/pages/remoto_uu_shell.dart
+new file mode 100644
+index 0000000..781002d
+--- /dev/null
++++ b/flutter/lib/desktop/pages/remoto_uu_shell.dart
+@@ -0,0 +1,2546 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:math' as math;
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_hbb/common.dart';
++import 'package:flutter_hbb/consts.dart';
++import 'package:flutter_hbb/mobile/widgets/dialog.dart' show showServerSettings;
++import 'package:flutter_hbb/models/peer_model.dart';
++import 'package:flutter_hbb/models/platform_model.dart';
++import 'package:flutter_hbb/models/server_model.dart';
++import 'package:flutter_hbb/models/state_model.dart';
++import 'package:flutter_hbb/utils/remoto_updater.dart';
++import 'package:get/get.dart';
++import 'package:provider/provider.dart';
++import 'package:window_manager/window_manager.dart';
++
++enum _NavSection {
++  deviceDetail,
++  allDevices,
++  assist,
++  favorites,
++  settings,
++}
++
++/// Global controller so external callers (e.g. DesktopTabPage.onAddSetting)
++/// can navigate the UU-style main shell cleanly.
++class RemotoShellController extends GetxController {
++  final Rx<_NavSection> section = _NavSection.assist.obs;
++  final RxString selectedPeerId = ''.obs;
++  final RxInt settingsTabIndex = 0.obs;
++
++  void openSettings([int tabIndex = 0]) {
++    settingsTabIndex.value = tabIndex;
++    section.value = _NavSection.settings;
++  }
++
++  void openDevice(String peerId) {
++    selectedPeerId.value = peerId;
++    section.value = _NavSection.deviceDetail;
++  }
++}
++
++class RemotoMainShell extends StatefulWidget {
++  const RemotoMainShell({Key? key}) : super(key: key);
++
++  @override
++  State<RemotoMainShell> createState() => _RemotoMainShellState();
++}
++
++class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
++  late final RemotoShellController _shell;
++  late final Peers _recentPeers;
++  late final Peers _favPeers;
++  final TextEditingController _partnerIdCtrl = TextEditingController();
++  final TextEditingController _allSearchCtrl = TextEditingController();
++  final Set<String> _favIdSet = <String>{};
++
++  bool _myDevicesExpanded = true;
++  bool _assistExpanded = true;
++  bool _showPassword = false;
++  bool _allowRemoteAssist = true;
++  bool _isMaximized = false;
++  Timer? _refreshTimer;
++  Timer? _statusTimer;
++
++  @override
++  void initState() {
++    super.initState();
++    _shell = Get.isRegistered<RemotoShellController>()
++        ? Get.find<RemotoShellController>()
++        : Get.put(RemotoShellController(), permanent: true);
++
++    _recentPeers = Peers(
++      name: 'remoto_uu_recent',
++      getInitPeers: null,
++      loadEvent: 'load_recent_peers',
++    );
++    _favPeers = Peers(
++      name: 'remoto_uu_fav',
++      getInitPeers: null,
++      loadEvent: 'load_fav_peers',
++    );
++    _recentPeers.addListener(_onPeersChanged);
++    _favPeers.addListener(_onPeersChanged);
++
++    windowManager.addListener(this);
++    _syncMaximizedState();
++    _loadAllPeers();
++    _syncAllowAssistState();
++
++    _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) {
++      _pollServiceAndId();
++    });
++    _pollServiceAndId();
++
++    _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
++      bind.mainLoadRecentPeers();
++      bind.mainLoadFavPeers();
++    });
++
++    WidgetsBinding.instance.addPostFrameCallback((_) {
++      if (!mounted) return;
++      final autoCheck = bind.mainGetLocalOption(key: 'remoto-auto-update');
++      if (autoCheck != 'N') {
++        RemotoUpdaterController.instance.checkAndPromptOnStartup(context);
++      }
++    });
++  }
++
++  Future<void> _pollServiceAndId() async {
++    try {
++      await gFFI.serverModel.fetchID();
++      final status =
++          jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
++      final statusNum = status['status_num'] as int;
++      if (statusNum == 0) {
++        stateGlobal.svcStatus.value = SvcStatus.connecting;
++      } else if (statusNum == 1) {
++        stateGlobal.svcStatus.value = SvcStatus.ready;
++      } else {
++        stateGlobal.svcStatus.value = SvcStatus.notReady;
++      }
++      if (status['video_conn_count'] is int) {
++        stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
++      }
++      final stopped = bind.mainGetOptionSync(key: kOptionStopService) == 'Y';
++      if (mounted && _allowRemoteAssist == stopped) {
++        setState(() => _allowRemoteAssist = !stopped);
++      }
++    } catch (_) {}
++  }
++
++  Future<void> _syncMaximizedState() async {
++    try {
++      final m = await windowManager.isMaximized();
++      if (mounted) setState(() => _isMaximized = m);
++    } catch (_) {}
++  }
++
++  @override
++  void onWindowMaximize() {
++    if (mounted) setState(() => _isMaximized = true);
++  }
++
++  @override
++  void onWindowUnmaximize() {
++    if (mounted) setState(() => _isMaximized = false);
++  }
++
++  void _syncAllowAssistState() {
++    final stopped = bind.mainGetOptionSync(key: 'stop-service') == 'Y';
++    setState(() => _allowRemoteAssist = !stopped);
++  }
++
++  Future<void> _loadAllPeers() async {
++    bind.mainLoadRecentPeers();
++    bind.mainLoadFavPeers();
++    try {
++      final favs = await bind.mainGetFav();
++      if (mounted) {
++        setState(() {
++          _favIdSet
++            ..clear()
++            ..addAll(favs);
++        });
++      }
++    } catch (_) {}
++  }
++
++  void _onPeersChanged() {
++    if (mounted) setState(() {});
++  }
++
++  @override
++  void dispose() {
++    _statusTimer?.cancel();
++    _refreshTimer?.cancel();
++    windowManager.removeListener(this);
++    _recentPeers.removeListener(_onPeersChanged);
++    _favPeers.removeListener(_onPeersChanged);
++    _recentPeers.dispose();
++    _favPeers.dispose();
++    _partnerIdCtrl.dispose();
++    _allSearchCtrl.dispose();
++    super.dispose();
++  }
++
++  List<Peer> _combinedPeers() {
++    final map = <String, Peer>{};
++    for (final p in _favPeers.peers) {
++      if (p.id.isNotEmpty) map[p.id] = p;
++    }
++    for (final p in _recentPeers.peers) {
++      if (p.id.isNotEmpty && !map.containsKey(p.id)) {
++        map[p.id] = p;
++      }
++    }
++    return map.values.toList();
++  }
++
++  Peer? _findPeerById(String id) {
++    for (final p in _combinedPeers()) {
++      if (p.id == id) return p;
++    }
++    return null;
++  }
++
++  String _peerDisplayName(Peer p) {
++    if (p.alias.trim().isNotEmpty) return p.alias.trim();
++    if (p.hostname.trim().isNotEmpty) return p.hostname.trim();
++    return _formatId(p.id);
++  }
++
++  String _formatId(String raw) {
++    final digits = raw.replaceAll(' ', '');
++    if (digits.length == 9) {
++      return '${digits.substring(0, 3)} ${digits.substring(3, 6)} ${digits.substring(6)}';
++    }
++    return raw.isEmpty ? '--- --- ---' : raw;
++  }
++
++  void _toast(String msg) {
++    if (!mounted) return;
++    ScaffoldMessenger.of(context).clearSnackBars();
++    ScaffoldMessenger.of(context).showSnackBar(
++      SnackBar(
++        content: Text(msg, style: const TextStyle(fontSize: 13)),
++        behavior: SnackBarBehavior.floating,
++        width: 320,
++        duration: const Duration(seconds: 2),
++        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
++      ),
++    );
++  }
++
++  Future<void> _toggleFavorite(String id) async {
++    final favs = (await bind.mainGetFav()).toList();
++    if (favs.contains(id)) {
++      favs.remove(id);
++      _favIdSet.remove(id);
++      _toast('已取消收藏');
++    } else {
++      favs.add(id);
++      _favIdSet.add(id);
++      _toast('已添加到收藏设备');
++    }
++    await bind.mainStoreFav(favs: favs);
++    bind.mainLoadFavPeers();
++    if (mounted) setState(() {});
++  }
++
++  Future<void> _removeRecentPeer(String id) async {
++    await bind.mainRemovePeer(id: id);
++    bind.mainLoadRecentPeers();
++    bind.mainLoadFavPeers();
++    if (_shell.selectedPeerId.value == id) {
++      _shell.section.value = _NavSection.assist;
++    }
++  }
++
++  Future<void> _clearAllRecent() async {
++    final ids = _recentPeers.peers.map((e) => e.id).toList();
++    for (final id in ids) {
++      await bind.mainRemovePeer(id: id);
++    }
++    bind.mainLoadRecentPeers();
++    _toast('已清除最近连接记录');
++  }
++
++  Future<void> _showRenameDialog(Peer peer) async {
++    final ctrl = TextEditingController(text: peer.alias.isNotEmpty ? peer.alias : peer.hostname);
++    final ok = await showDialog<bool>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        title: const Text('修改设备备注'),
++        content: TextField(
++          controller: ctrl,
++          autofocus: true,
++          decoration: const InputDecoration(hintText: '输入设备名称/备注'),
++        ),
++        actions: [
++          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
++          ElevatedButton(
++            onPressed: () => Navigator.pop(ctx, true),
++            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
++            child: const Text('保存', style: TextStyle(color: Colors.white)),
++          ),
++        ],
++      ),
++    );
++    if (ok == true) {
++      await bind.mainSetPeerAlias(id: peer.id, alias: ctrl.text.trim());
++      bind.mainLoadRecentPeers();
++      bind.mainLoadFavPeers();
++    }
++  }
++
++  Future<void> _showAddFavoriteDialog() async {
++    final idCtrl = TextEditingController();
++    final aliasCtrl = TextEditingController();
++    final ok = await showDialog<bool>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        title: const Text('添加收藏设备'),
++        content: SizedBox(
++          width: 340,
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              TextField(
++                controller: idCtrl,
++                autofocus: true,
++                decoration: const InputDecoration(
++                  labelText: '设备 ID',
++                  hintText: '例如 388038289',
++                ),
++              ),
++              const SizedBox(height: 12),
++              TextField(
++                controller: aliasCtrl,
++                decoration: const InputDecoration(
++                  labelText: '备注名称（可选）',
++                  hintText: '例如 办公室电脑',
++                ),
++              ),
++            ],
++          ),
++        ),
++        actions: [
++          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
++          ElevatedButton(
++            onPressed: () => Navigator.pop(ctx, true),
++            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
++            child: const Text('添加', style: TextStyle(color: Colors.white)),
++          ),
++        ],
++      ),
++    );
++    if (ok == true) {
++      final cleanId = idCtrl.text.replaceAll(' ', '').trim();
++      if (cleanId.isEmpty) return;
++      final favs = (await bind.mainGetFav()).toList();
++      if (!favs.contains(cleanId)) {
++        favs.add(cleanId);
++        await bind.mainStoreFav(favs: favs);
++      }
++      if (aliasCtrl.text.trim().isNotEmpty) {
++        await bind.mainSetPeerAlias(id: cleanId, alias: aliasCtrl.text.trim());
++      }
++      _favIdSet.add(cleanId);
++      bind.mainLoadFavPeers();
++      if (mounted) setState(() {});
++      _toast('已添加到收藏设备');
++    }
++  }
++
++  Future<void> _showMoreToolsModal(Peer peer) async {
++    final isDark = Theme.of(context).brightness == Brightness.dark;
++    final isFav = _favIdSet.contains(peer.id);
++    await showDialog(
++      context: context,
++      builder: (ctx) {
++        Widget toolRow(IconData icon, String title, VoidCallback onTap) {
++          return Padding(
++            padding: const EdgeInsets.only(bottom: 10),
++            child: InkWell(
++              onTap: () {
++                Navigator.of(ctx).pop();
++                onTap();
++              },
++              borderRadius: BorderRadius.circular(10),
++              child: Container(
++                height: 52,
++                padding: const EdgeInsets.symmetric(horizontal: 18),
++                decoration: BoxDecoration(
++                  color: isDark ? const Color(0xFF232732) : const Color(0xFFF8F9FB),
++                  borderRadius: BorderRadius.circular(10),
++                  border: Border.all(
++                    color: isDark ? const Color(0xFF2E3442) : const Color(0xFFECEFF4),
++                  ),
++                ),
++                child: Row(
++                  children: [
++                    Icon(icon, size: 20, color: isDark ? const Color(0xFFD1D5DB) : const Color(0xFF333B48)),
++                    const SizedBox(width: 14),
++                    Expanded(
++                      child: Text(
++                        title,
++                        style: TextStyle(
++                          fontSize: 14,
++                          fontWeight: FontWeight.w500,
++                          color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
++                        ),
++                      ),
++                    ),
++                    Icon(Icons.chevron_right_rounded,
++                        size: 20, color: isDark ? const Color(0xFF6B7280) : const Color(0xFF9AA3B2)),
++                  ],
++                ),
++              ),
++            ),
++          );
++        }
++
++        return Dialog(
++          backgroundColor: Colors.transparent,
++          child: Container(
++            width: 440,
++            padding: const EdgeInsets.fromLTRB(26, 24, 26, 22),
++            decoration: BoxDecoration(
++              color: isDark ? const Color(0xFF1B1E26) : Colors.white,
++              borderRadius: BorderRadius.circular(16),
++              boxShadow: [
++                BoxShadow(
++                  color: Colors.black.withOpacity(0.14),
++                  blurRadius: 28,
++                  offset: const Offset(0, 12),
++                ),
++              ],
++            ),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(
++                  '更多工具',
++                  style: TextStyle(
++                    fontSize: 18,
++                    fontWeight: FontWeight.w600,
++                    color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
++                  ),
++                ),
++                const SizedBox(height: 18),
++                toolRow(Icons.drive_file_move_outlined, '文件传输',
++                    () => connect(context, peer.id, isFileTransfer: true)),
++                toolRow(Icons.terminal_rounded, '终端',
++                    () => connect(context, peer.id, isTerminal: true)),
++                toolRow(Icons.edit_outlined, '修改设备备注', () => _showRenameDialog(peer)),
++                toolRow(isFav ? Icons.star_rounded : Icons.star_border_rounded,
++                    isFav ? '取消收藏' : '收藏设备', () => _toggleFavorite(peer.id)),
++                toolRow(Icons.delete_outline_rounded, '从列表移除',
++                    () => _removeRecentPeer(peer.id)),
++                const SizedBox(height: 8),
++                Center(
++                  child: SizedBox(
++                    width: 210,
++                    height: 38,
++                    child: OutlinedButton(
++                      onPressed: () => Navigator.of(ctx).pop(),
++                      style: OutlinedButton.styleFrom(
++                        side: BorderSide(
++                          color: isDark ? const Color(0xFF3A4150) : const Color(0xFFD8DEE8),
++                        ),
++                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
++                      ),
++                      child: Text(
++                        '关闭',
++                        style: TextStyle(
++                          color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
++                        ),
++                      ),
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          ),
++        );
++      },
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final isDark = Theme.of(context).brightness == Brightness.dark;
++    final topBarBg = isDark ? const Color(0xFF181B22) : const Color(0xFFF7F8FA);
++    final sidebarBg = isDark ? const Color(0xFF161920) : const Color(0xFFF3F5F8);
++    final contentBg = isDark ? const Color(0xFF14161B) : Colors.white;
++    final dividerColor = isDark ? const Color(0xFF262B36) : const Color(0xFFE8ECF2);
++
++    return ChangeNotifierProvider.value(
++      value: gFFI.serverModel,
++      child: Scaffold(
++        backgroundColor: contentBg,
++        body: Column(
++          children: [
++            // Custom Top Title Bar (UU-style clean header)
++            _buildTopBar(context, isDark, topBarBg, dividerColor),
++            Expanded(
++              child: Row(
++                children: [
++                  // Left Sidebar
++                  Container(
++                    width: 224,
++                    decoration: BoxDecoration(
++                      color: sidebarBg,
++                      border: Border(right: BorderSide(color: dividerColor, width: 1)),
++                    ),
++                    child: _buildSidebar(context, isDark, dividerColor),
++                  ),
++                  // Main Content Area
++                  Expanded(
++                    child: Container(
++                      color: contentBg,
++                      child: Obx(() {
++                        switch (_shell.section.value) {
++                          case _NavSection.deviceDetail:
++                            final peer = _findPeerById(_shell.selectedPeerId.value);
++                            if (peer == null) {
++                              return _buildAssistPage(context, isDark, dividerColor);
++                            }
++                            return _buildDeviceDetailPage(context, peer, isDark, dividerColor);
++                          case _NavSection.allDevices:
++                            return _buildAllDevicesPage(context, isDark, dividerColor);
++                          case _NavSection.assist:
++                            return _buildAssistPage(context, isDark, dividerColor);
++                          case _NavSection.favorites:
++                            return _buildFavoritesPage(context, isDark, dividerColor);
++                          case _NavSection.settings:
++                            return _buildSettingsPage(context, isDark, dividerColor);
++                        }
++                      }),
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _buildTopBar(
++      BuildContext context, bool isDark, Color bg, Color dividerColor) {
++    final updater = RemotoUpdaterController.instance;
++    final iconColor = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48);
++
++    return Container(
++      height: 46,
++      decoration: BoxDecoration(
++        color: bg,
++        border: Border(bottom: BorderSide(color: dividerColor, width: 1)),
++      ),
++      child: Row(
++        children: [
++          // Brand Logo & Name (draggable area)
++          Expanded(
++            child: DragToMoveArea(
++              child: Padding(
++                padding: const EdgeInsets.only(left: 16),
++                child: Row(
++                  children: [
++                    _RemotoBrandLogo(size: 22),
++                    const SizedBox(width: 9),
++                    Text(
++                      'RemotoControl',
++                      style: TextStyle(
++                        fontSize: 14.5,
++                        fontWeight: FontWeight.w600,
++                        letterSpacing: 0.2,
++                        color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++          ),
++          // Green update badge icon when an update is available
++          Obx(() {
++            if (!updater.hasUpdate.value || updater.latestRelease.value == null) {
++              return const SizedBox.shrink();
++            }
++            return Tooltip(
++              message: '发现新版本 ${updater.latestRelease.value!.version}，点击更新',
++              child: InkWell(
++                onTap: () => showRemotoUpdateDialog(context, updater.latestRelease.value!),
++                borderRadius: BorderRadius.circular(16),
++                child: Padding(
++                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
++                  child: Container(
++                    width: 22,
++                    height: 22,
++                    decoration: const BoxDecoration(
++                      color: Color(0xFF22C55E),
++                      shape: BoxShape.circle,
++                    ),
++                    child: const Icon(Icons.arrow_upward_rounded,
++                        color: Colors.white, size: 14),
++                  ),
++                ),
++              ),
++            );
++          }),
++          // Theme quick toggle
++          Tooltip(
++            message: isDark ? '切换浅色模式' : '切换深色模式',
++            child: IconButton(
++              icon: Icon(
++                isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
++                size: 18,
++                color: iconColor,
++              ),
++              splashRadius: 16,
++              onPressed: () {
++                MyTheme.changeDarkMode(isDark ? ThemeMode.light : ThemeMode.dark);
++              },
++            ),
++          ),
++          // Hamburger menu dropdown (matching Screenshot 10)
++          PopupMenuButton<String>(
++            tooltip: '菜单',
++            offset: const Offset(0, 38),
++            shape: RoundedRectangleBorder(
++              borderRadius: BorderRadius.circular(10),
++              side: BorderSide(color: dividerColor),
++            ),
++            color: isDark ? const Color(0xFF1E222B) : Colors.white,
++            icon: Icon(Icons.menu_rounded, size: 19, color: iconColor),
++            onSelected: (value) async {
++              if (value == 'check_update') {
++                final info = await updater.checkForUpdate(silent: false);
++                if (!mounted) return;
++                if (info != null) {
++                  showRemotoUpdateDialog(context, info);
++                } else {
++                  _toast(updater.statusText.value.isNotEmpty
++                      ? updater.statusText.value
++                      : '当前已是最新版本 ($kRemotoAppVersion)');
++                }
++              } else if (value == 'network') {
++                _shell.openSettings(3);
++              } else if (value == 'about') {
++                _shell.openSettings(4);
++              } else if (value == 'exit') {
++                windowManager.close();
++              }
++            },
++            itemBuilder: (_) => [
++              PopupMenuItem(
++                value: 'network',
++                child: Row(
++                  children: [
++                    Icon(Icons.dns_outlined, size: 17, color: iconColor),
++                    const SizedBox(width: 10),
++                    const Text('服务器配置', style: TextStyle(fontSize: 13.5)),
++                  ],
++                ),
++              ),
++              PopupMenuItem(
++                value: 'about',
++                child: Row(
++                  children: [
++                    Icon(Icons.info_outline_rounded, size: 17, color: iconColor),
++                    const SizedBox(width: 10),
++                    const Text('关于', style: TextStyle(fontSize: 13.5)),
++                  ],
++                ),
++              ),
++              PopupMenuItem(
++                value: 'check_update',
++                child: Row(
++                  children: [
++                    Icon(Icons.arrow_circle_up_outlined, size: 17, color: iconColor),
++                    const SizedBox(width: 10),
++                    const Text('检查更新', style: TextStyle(fontSize: 13.5)),
++                  ],
++                ),
++              ),
++            ],
++          ),
++          Container(
++            width: 1,
++            height: 16,
++            margin: const EdgeInsets.symmetric(horizontal: 4),
++            color: dividerColor,
++          ),
++          // Window controls
++          _WindowControlBtn(
++            icon: Icons.remove_rounded,
++            color: iconColor,
++            onTap: () => windowManager.minimize(),
++          ),
++          _WindowControlBtn(
++            icon: _isMaximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
++            size: _isMaximized ? 14 : 16,
++            color: iconColor,
++            onTap: () async {
++              if (_isMaximized) {
++                await windowManager.unmaximize();
++              } else {
++                await windowManager.maximize();
++              }
++            },
++          ),
++          _WindowControlBtn(
++            icon: Icons.close_rounded,
++            color: iconColor,
++            isClose: true,
++            onTap: () => windowManager.close(),
++          ),
++          const SizedBox(width: 4),
++        ],
++      ),
++    );
++  }
++
++  Widget _buildSidebar(BuildContext context, bool isDark, Color dividerColor) {
++    final peers = _combinedPeers();
++    final headerTextColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4E5969);
++
++    return Column(
++      children: [
++        // Offline / server disconnected banner (ONLY shown when not ready)
++        Obx(() {
++          final status = stateGlobal.svcStatus.value;
++          if (status == SvcStatus.ready) return const SizedBox.shrink();
++          return Container(
++            margin: const EdgeInsets.fromLTRB(12, 12, 12, 6),
++            padding: const EdgeInsets.all(14),
++            decoration: BoxDecoration(
++              borderRadius: BorderRadius.circular(10),
++              gradient: const LinearGradient(
++                begin: Alignment.topLeft,
++                end: Alignment.bottomRight,
++                colors: [Color(0xFFF95A6B), Color(0xFFFF7A88)],
++              ),
++            ),
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                const Text(
++                  '无法连接至服务器',
++                  style: TextStyle(
++                    color: Colors.white,
++                    fontSize: 14,
++                    fontWeight: FontWeight.w600,
++                  ),
++                ),
++                const SizedBox(height: 4),
++                Text(
++                  status == SvcStatus.connecting
++                      ? '正在重新建立纯 UDP 连接...'
++                      : '请检查网络配置或服务器设置',
++                  style: TextStyle(
++                    color: Colors.white.withOpacity(0.92),
++                    fontSize: 11.5,
++                  ),
++                ),
++                const SizedBox(height: 10),
++                SizedBox(
++                  height: 28,
++                  child: OutlinedButton(
++                    onPressed: () {
++                      gFFI.serverModel.startService();
++                      _toast('正在重新连接服务器...');
++                    },
++                    style: OutlinedButton.styleFrom(
++                      foregroundColor: Colors.white,
++                      side: BorderSide(color: Colors.white.withOpacity(0.75)),
++                      padding: const EdgeInsets.symmetric(horizontal: 14),
++                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
++                    ),
++                    child: const Text('重新连接', style: TextStyle(fontSize: 12)),
++                  ),
++                ),
++              ],
++            ),
++          );
++        }),
++        Expanded(
++          child: ListView(
++            padding: const EdgeInsets.symmetric(vertical: 10),
++            children: [
++              // Group 1: 我的设备
++              _SidebarGroupHeader(
++                icon: Icons.devices_rounded,
++                title: '我的设备',
++                expanded: _myDevicesExpanded,
++                color: headerTextColor,
++                onTap: () => setState(() => _myDevicesExpanded = !_myDevicesExpanded),
++              ),
++              if (_myDevicesExpanded) ...[
++                for (final peer in peers.take(6))
++                  Obx(() {
++                    final selected = _shell.section.value == _NavSection.deviceDetail &&
++                        _shell.selectedPeerId.value == peer.id;
++                    return _SidebarNavItem(
++                      selected: selected,
++                      isDark: isDark,
++                      leading: Row(
++                        mainAxisSize: MainAxisSize.min,
++                        children: [
++                          Container(
++                            width: 6,
++                            height: 6,
++                            decoration: BoxDecoration(
++                              shape: BoxShape.circle,
++                              color: peer.online
++                                  ? const Color(0xFF22C55E)
++                                  : const Color(0xFFB0B7C3),
++                            ),
++                          ),
++                          const SizedBox(width: 8),
++                          Container(
++                            width: 22,
++                            height: 22,
++                            decoration: BoxDecoration(
++                              color: peer.online
++                                  ? const Color(0xFF2B73FF)
++                                  : (isDark
++                                      ? const Color(0xFF3A4150)
++                                      : const Color(0xFFA9B1BC)),
++                              borderRadius: BorderRadius.circular(5),
++                            ),
++                            child: const Icon(Icons.desktop_windows_rounded,
++                                color: Colors.white, size: 13),
++                          ),
++                        ],
++                      ),
++                      label: _peerDisplayName(peer),
++                      onTap: () => _shell.openDevice(peer.id),
++                    );
++                  }),
++                Obx(() => _SidebarNavItem(
++                      selected: _shell.section.value == _NavSection.allDevices,
++                      isDark: isDark,
++                      leading: const Padding(
++                        padding: EdgeInsets.only(left: 14),
++                        child: Icon(Icons.grid_view_rounded,
++                            size: 20, color: Color(0xFF2B73FF)),
++                      ),
++                      label: '全部设备',
++                      onTap: () => _shell.section.value = _NavSection.allDevices,
++                    )),
++              ],
++              const SizedBox(height: 10),
++              // Group 2: 远程协助
++              _SidebarGroupHeader(
++                icon: Icons.hub_outlined,
++                title: '远程协助',
++                expanded: _assistExpanded,
++                color: headerTextColor,
++                onTap: () => setState(() => _assistExpanded = !_assistExpanded),
++              ),
++              if (_assistExpanded) ...[
++                Obx(() => _SidebarNavItem(
++                      selected: _shell.section.value == _NavSection.assist,
++                      isDark: isDark,
++                      leading: const Padding(
++                        padding: EdgeInsets.only(left: 14),
++                        child: Icon(Icons.connect_without_contact_rounded,
++                            size: 20, color: Color(0xFF2B73FF)),
++                      ),
++                      label: '开始协助',
++                      onTap: () => _shell.section.value = _NavSection.assist,
++                    )),
++                Obx(() => _SidebarNavItem(
++                      selected: _shell.section.value == _NavSection.favorites,
++                      isDark: isDark,
++                      leading: const Padding(
++                        padding: EdgeInsets.only(left: 14),
++                        child: Icon(Icons.bookmark_rounded,
++                            size: 20, color: Color(0xFF2B73FF)),
++                      ),
++                      label: '收藏设备',
++                      onTap: () => _shell.section.value = _NavSection.favorites,
++                    )),
++              ],
++            ],
++          ),
++        ),
++        // Bottom pinned Settings item
++        Container(
++          decoration: BoxDecoration(
++            border: Border(top: BorderSide(color: dividerColor, width: 1)),
++          ),
++          padding: const EdgeInsets.symmetric(vertical: 8),
++          child: Obx(() => _SidebarNavItem(
++                selected: _shell.section.value == _NavSection.settings,
++                isDark: isDark,
++                leading: Padding(
++                  padding: const EdgeInsets.only(left: 6),
++                  child: Icon(
++                    Icons.settings_outlined,
++                    size: 19,
++                    color: _shell.section.value == _NavSection.settings
++                        ? const Color(0xFF2B73FF)
++                        : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48)),
++                  ),
++                ),
++                label: '设置',
++                onTap: () => _shell.openSettings(0),
++              )),
++        ),
++      ],
++    );
++  }
++
++  /// Page A: Device Detail (Hero Preview Card + Action Bar, matching Screenshot 3 & 8)
++  Widget _buildDeviceDetailPage(
++      BuildContext context, Peer peer, bool isDark, Color dividerColor) {
++    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++    final isFav = _favIdSet.contains(peer.id);
++
++    return SingleChildScrollView(
++      padding: const EdgeInsets.fromLTRB(36, 26, 36, 28),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          // Status badge + Device Name + More button
++          Row(
++            children: [
++              Container(
++                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
++                decoration: BoxDecoration(
++                  color: peer.online
++                      ? (isDark ? const Color(0xFF232834) : const Color(0xFF1D2129))
++                      : (isDark ? const Color(0xFF262A34) : const Color(0xFFE5E7EB)),
++                  borderRadius: BorderRadius.circular(14),
++                ),
++                child: Row(
++                  mainAxisSize: MainAxisSize.min,
++                  children: [
++                    Container(
++                      width: 7,
++                      height: 7,
++                      decoration: BoxDecoration(
++                        shape: BoxShape.circle,
++                        color: peer.online
++                            ? const Color(0xFF22C55E)
++                            : const Color(0xFF9CA3AF),
++                      ),
++                    ),
++                    const SizedBox(width: 6),
++                    Text(
++                      peer.online ? '在线' : '离线',
++                      style: TextStyle(
++                        fontSize: 12,
++                        fontWeight: FontWeight.w500,
++                        color: peer.online
++                            ? Colors.white
++                            : (isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4B5563)),
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++              const SizedBox(width: 12),
++              Text(
++                _peerDisplayName(peer),
++                style: TextStyle(
++                  fontSize: 22,
++                  fontWeight: FontWeight.w700,
++                  color: titleColor,
++                ),
++              ),
++              const SizedBox(width: 6),
++              PopupMenuButton<String>(
++                icon: Icon(Icons.more_vert_rounded,
++                    size: 20, color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4E5969)),
++                onSelected: (v) {
++                  if (v == 'rename') _showRenameDialog(peer);
++                  if (v == 'fav') _toggleFavorite(peer.id);
++                  if (v == 'remove') _removeRecentPeer(peer.id);
++                },
++                itemBuilder: (_) => [
++                  const PopupMenuItem(value: 'rename', child: Text('修改备注')),
++                  PopupMenuItem(value: 'fav', child: Text(isFav ? '取消收藏' : '收藏设备')),
++                  const PopupMenuItem(value: 'remove', child: Text('移除设备')),
++                ],
++              ),
++            ],
++          ),
++          const SizedBox(height: 6),
++          Text(
++            '设备 ID: ${_formatId(peer.id)}',
++            style: TextStyle(
++              fontSize: 12.5,
++              color: isDark ? const Color(0xFF86909C) : const Color(0xFF6B7280),
++            ),
++          ),
++          const SizedBox(height: 20),
++          // Hero Preview Card + Attached Tool Bar
++          Container(
++            decoration: BoxDecoration(
++              borderRadius: BorderRadius.circular(14),
++              border: Border.all(color: dividerColor),
++              color: isDark ? const Color(0xFF1B1E26) : Colors.white,
++              boxShadow: [
++                BoxShadow(
++                  color: Colors.black.withOpacity(isDark ? 0.22 : 0.04),
++                  blurRadius: 16,
++                  offset: const Offset(0, 6),
++                ),
++              ],
++            ),
++            clipBehavior: Clip.antiAlias,
++            child: Column(
++              children: [
++                // Original abstract wave backdrop + "进入桌面 →" CTA
++                InkWell(
++                  onTap: () => connect(context, peer.id),
++                  child: SizedBox(
++                    width: double.infinity,
++                    height: 270,
++                    child: Stack(
++                      fit: StackFit.expand,
++                      children: [
++                        CustomPaint(painter: _RemotoHeroWavePainter(isDark: isDark)),
++                        Center(
++                          child: Container(
++                            padding: const EdgeInsets.symmetric(
++                                horizontal: 28, vertical: 13),
++                            decoration: BoxDecoration(
++                              color: Colors.black.withOpacity(0.28),
++                              borderRadius: BorderRadius.circular(28),
++                              border: Border.all(
++                                color: Colors.white.withOpacity(0.35),
++                                width: 1,
++                              ),
++                            ),
++                            child: const Row(
++                              mainAxisSize: MainAxisSize.min,
++                              children: [
++                                Text(
++                                  '进入桌面',
++                                  style: TextStyle(
++                                    color: Colors.white,
++                                    fontSize: 16,
++                                    fontWeight: FontWeight.w500,
++                                    letterSpacing: 0.5,
++                                  ),
++                                ),
++                                SizedBox(width: 8),
++                                Icon(Icons.arrow_forward_rounded,
++                                    color: Colors.white, size: 18),
++                              ],
++                            ),
++                          ),
++                        ),
++                      ],
++                    ),
++                  ),
++                ),
++                // Attached Bottom Action Bar
++                Container(
++                  height: 54,
++                  color: isDark ? const Color(0xFF1B1E26) : Colors.white,
++                  child: Row(
++                    children: [
++                      Expanded(
++                        child: _HeroActionItem(
++                          icon: Icons.drive_file_move_outlined,
++                          label: '文件传输',
++                          isDark: isDark,
++                          onTap: () => connect(context, peer.id, isFileTransfer: true),
++                        ),
++                      ),
++                      _verticalThinDivider(dividerColor),
++                      Expanded(
++                        child: _HeroActionItem(
++                          icon: Icons.terminal_rounded,
++                          label: '终端',
++                          isDark: isDark,
++                          onTap: () => connect(context, peer.id, isTerminal: true),
++                        ),
++                      ),
++                      _verticalThinDivider(dividerColor),
++                      Expanded(
++                        child: _HeroActionItem(
++                          icon: isFav ? Icons.star_rounded : Icons.star_border_rounded,
++                          label: isFav ? '已收藏' : '收藏设备',
++                          isDark: isDark,
++                          onTap: () => _toggleFavorite(peer.id),
++                        ),
++                      ),
++                      _verticalThinDivider(dividerColor),
++                      SizedBox(
++                        width: 64,
++                        child: Tooltip(
++                          message: '更多工具',
++                          child: InkWell(
++                            onTap: () => _showMoreToolsModal(peer),
++                            child: Center(
++                              child: Icon(
++                                Icons.grid_view_outlined,
++                                size: 20,
++                                color: isDark
++                                    ? const Color(0xFFCBD5E1)
++                                    : const Color(0xFF333B48),
++                              ),
++                            ),
++                          ),
++                        ),
++                      ),
++                    ],
++                  ),
++                ),
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Widget _verticalThinDivider(Color color) =>
++      Container(width: 1, height: 22, color: color);
++
++  /// Page B: All Devices Grid
++  Widget _buildAllDevicesPage(
++      BuildContext context, bool isDark, Color dividerColor) {
++    final q = _allSearchCtrl.text.trim().toLowerCase();
++    final peers = _combinedPeers().where((p) {
++      if (q.isEmpty) return true;
++      return p.id.toLowerCase().contains(q) ||
++          p.alias.toLowerCase().contains(q) ||
++          p.hostname.toLowerCase().contains(q);
++    }).toList();
++
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(36, 26, 36, 24),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Row(
++            children: [
++              Text(
++                '全部设备',
++                style: TextStyle(
++                  fontSize: 22,
++                  fontWeight: FontWeight.w700,
++                  color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
++                ),
++              ),
++              const Spacer(),
++              SizedBox(
++                width: 220,
++                height: 36,
++                child: TextField(
++                  controller: _allSearchCtrl,
++                  onChanged: (_) => setState(() {}),
++                  style: const TextStyle(fontSize: 13),
++                  decoration: InputDecoration(
++                    hintText: '搜索设备名称或 ID',
++                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
++                    contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
++                  ),
++                ),
++              ),
++            ],
++          ),
++          const SizedBox(height: 20),
++          Expanded(
++            child: peers.isEmpty
++                ? _buildEmptyState('暂无已保存设备', '在「开始协助」连接设备后会自动出现在这里', isDark)
++                : GridView.builder(
++                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
++                      maxCrossAxisExtent: 260,
++                      mainAxisExtent: 128,
++                      crossAxisSpacing: 16,
++                      mainAxisSpacing: 16,
++                    ),
++                    itemCount: peers.length,
++                    itemBuilder: (_, idx) => _buildDeviceGridCard(peers[idx], isDark, dividerColor),
++                  ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  /// Page C: Remote Assist (Screenshots 6 & 9 exact structure)
++  Widget _buildAssistPage(
++      BuildContext context, bool isDark, Color dividerColor) {
++    final serverModel = Provider.of<ServerModel>(context);
++    final rawId = serverModel.serverId.text;
++    final rawPwd = serverModel.serverPasswd.text;
++    final cardBg = isDark ? const Color(0xFF1B1E26) : Colors.white;
++    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
++    final canConnect = _partnerIdCtrl.text.trim().isNotEmpty;
++
++    return SingleChildScrollView(
++      padding: const EdgeInsets.fromLTRB(36, 26, 36, 28),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Text(
++            '远程协助',
++            style: TextStyle(
++              fontSize: 22,
++              fontWeight: FontWeight.w700,
++              color: titleColor,
++            ),
++          ),
++          const SizedBox(height: 18),
++          // Card 1: 本设备
++          Container(
++            width: double.infinity,
++            decoration: BoxDecoration(
++              color: cardBg,
++              borderRadius: BorderRadius.circular(12),
++              border: Border.all(color: dividerColor),
++            ),
++            child: Column(
++              children: [
++                // Header row
++                Padding(
++                  padding: const EdgeInsets.fromLTRB(22, 16, 20, 14),
++                  child: Row(
++                    children: [
++                      Text(
++                        '本设备',
++                        style: TextStyle(
++                          fontSize: 16,
++                          fontWeight: FontWeight.w600,
++                          color: titleColor,
++                        ),
++                      ),
++                      const Spacer(),
++                      Text(
++                        '允许他人远程协助',
++                        style: TextStyle(fontSize: 13, color: subColor),
++                      ),
++                      const SizedBox(width: 10),
++                      Switch(
++                        value: _allowRemoteAssist,
++                        activeColor: Colors.white,
++                        activeTrackColor: const Color(0xFF2B73FF),
++                        onChanged: (v) async {
++                          setState(() => _allowRemoteAssist = v);
++                          await bind.mainSetOption(
++                              key: 'stop-service', value: v ? '' : 'Y');
++                          if (v) {
++                            gFFI.serverModel.startService();
++                          } else {
++                            gFFI.serverModel.stopService();
++                          }
++                        },
++                      ),
++                    ],
++                  ),
++                ),
++                Divider(height: 1, color: dividerColor),
++                // ID + Verification Code row
++                Padding(
++                  padding: const EdgeInsets.fromLTRB(22, 20, 20, 22),
++                  child: Row(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: [
++                      // Left: 本设备ID
++                      Expanded(
++                        flex: 5,
++                        child: Column(
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          children: [
++                            Text('本设备ID', style: TextStyle(fontSize: 12.5, color: subColor)),
++                            const SizedBox(height: 10),
++                            InkWell(
++                              onTap: () {
++                                if (rawId.isNotEmpty) {
++                                  Clipboard.setData(ClipboardData(text: rawId.replaceAll(' ', '')));
++                                  _toast('已复制设备 ID');
++                                }
++                              },
++                              borderRadius: BorderRadius.circular(6),
++                              child: Text(
++                                _allowRemoteAssist ? _formatId(rawId) : '--- --- ---',
++                                style: TextStyle(
++                                  fontSize: 24,
++                                  fontWeight: FontWeight.w700,
++                                  letterSpacing: 1.0,
++                                  color: titleColor,
++                                ),
++                              ),
++                            ),
++                          ],
++                        ),
++                      ),
++                      // Right: 验证码 + 操作按钮
++                      Expanded(
++                        flex: 7,
++                        child: Column(
++                          crossAxisAlignment: CrossAxisAlignment.start,
++                          children: [
++                            Row(
++                              children: [
++                                Text('验证方式：', style: TextStyle(fontSize: 12.5, color: subColor)),
++                                InkWell(
++                                  onTap: () => _shell.openSettings(1),
++                                  child: Text(
++                                    _verificationLabel(serverModel.verificationMethod),
++                                    style: TextStyle(
++                                      fontSize: 12.5,
++                                      color: isDark
++                                          ? const Color(0xFF93C5FD)
++                                          : const Color(0xFF4E5969),
++                                    ),
++                                  ),
++                                ),
++                              ],
++                            ),
++                            const SizedBox(height: 8),
++                            Row(
++                              children: [
++                                Expanded(
++                                  child: Text(
++                                    !_allowRemoteAssist
++                                        ? '--------'
++                                        : (_showPassword
++                                            ? (rawPwd.isEmpty ? '--------' : rawPwd)
++                                            : '••••••••'),
++                                    style: TextStyle(
++                                      fontSize: 22,
++                                      fontWeight: FontWeight.w700,
++                                      letterSpacing: _showPassword ? 1.0 : 2.5,
++                                      color: titleColor,
++                                    ),
++                                    overflow: TextOverflow.ellipsis,
++                                  ),
++                                ),
++                                IconButton(
++                                  tooltip: _showPassword ? '隐藏验证码' : '显示验证码',
++                                  icon: Icon(
++                                    _showPassword
++                                        ? Icons.visibility_off_outlined
++                                        : Icons.visibility_outlined,
++                                    size: 19,
++                                    color: subColor,
++                                  ),
++                                  splashRadius: 18,
++                                  onPressed: () =>
++                                      setState(() => _showPassword = !_showPassword),
++                                ),
++                                IconButton(
++                                  tooltip: '刷新临时验证码',
++                                  icon: Icon(Icons.refresh_rounded, size: 19, color: subColor),
++                                  splashRadius: 18,
++                                  onPressed: () {
++                                    bind.mainUpdateTemporaryPassword();
++                                    _toast('已刷新临时验证码');
++                                  },
++                                ),
++                                IconButton(
++                                  tooltip: '安全设置',
++                                  icon: Icon(Icons.settings_outlined, size: 19, color: subColor),
++                                  splashRadius: 18,
++                                  onPressed: () => _shell.openSettings(1),
++                                ),
++                                const SizedBox(width: 6),
++                                SizedBox(
++                                  height: 36,
++                                  child: OutlinedButton(
++                                    onPressed: () {
++                                      final cleanId = rawId.replaceAll(' ', '');
++                                      if (cleanId.isEmpty) return;
++                                      final text = 'RemotoControl 设备ID: $cleanId\n验证码: $rawPwd';
++                                      Clipboard.setData(ClipboardData(text: text));
++                                      _toast('已复制设备 ID 和验证码');
++                                    },
++                                    style: OutlinedButton.styleFrom(
++                                      foregroundColor: titleColor,
++                                      side: BorderSide(color: dividerColor),
++                                      shape: RoundedRectangleBorder(
++                                          borderRadius: BorderRadius.circular(8)),
++                                      padding: const EdgeInsets.symmetric(horizontal: 16),
++                                    ),
++                                    child: const Text('复制并分享', style: TextStyle(fontSize: 13)),
++                                  ),
++                                ),
++                              ],
++                            ),
++                            const SizedBox(height: 4),
++                            Text(
++                              '每次远控结束刷新',
++                              style: TextStyle(fontSize: 11.5, color: subColor),
++                            ),
++                          ],
++                        ),
++                      ),
++                    ],
++                  ),
++                ),
++              ],
++            ),
++          ),
++          const SizedBox(height: 18),
++          // Card 2: 远控伙伴设备
++          Container(
++            width: double.infinity,
++            padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
++            decoration: BoxDecoration(
++              color: cardBg,
++              borderRadius: BorderRadius.circular(12),
++              border: Border.all(color: dividerColor),
++            ),
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(
++                  '远控伙伴设备',
++                  style: TextStyle(
++                    fontSize: 16,
++                    fontWeight: FontWeight.w600,
++                    color: titleColor,
++                  ),
++                ),
++                const SizedBox(height: 6),
++                Text(
++                  '通过其他设备的【设备ID】及【设备验证码】启动远程控制',
++                  style: TextStyle(fontSize: 12.5, color: subColor),
++                ),
++                const SizedBox(height: 18),
++                Divider(height: 1, color: dividerColor),
++                const SizedBox(height: 18),
++                Text('伙伴的设备ID', style: TextStyle(fontSize: 13, color: subColor)),
++                const SizedBox(height: 10),
++                Row(
++                  children: [
++                    SizedBox(
++                      width: 240,
++                      height: 38,
++                      child: TextField(
++                        controller: _partnerIdCtrl,
++                        onChanged: (_) => setState(() {}),
++                        onSubmitted: (v) {
++                          final id = v.replaceAll(' ', '').trim();
++                          if (id.isNotEmpty) connect(context, id);
++                        },
++                        style: const TextStyle(fontSize: 14),
++                        decoration: InputDecoration(
++                          hintText: '请输入设备ID',
++                          contentPadding:
++                              const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
++                          border: OutlineInputBorder(
++                            borderRadius: BorderRadius.circular(8),
++                          ),
++                        ),
++                      ),
++                    ),
++                    const SizedBox(width: 12),
++                    SizedBox(
++                      width: 116,
++                      height: 38,
++                      child: ElevatedButton(
++                        onPressed: canConnect
++                            ? () {
++                                final id = _partnerIdCtrl.text.replaceAll(' ', '').trim();
++                                if (id.isNotEmpty) connect(context, id);
++                              }
++                            : null,
++                        style: ElevatedButton.styleFrom(
++                          backgroundColor: const Color(0xFF2B73FF),
++                          disabledBackgroundColor: isDark
++                              ? const Color(0xFF2C313C)
++                              : const Color(0xFFC9CDD4),
++                          foregroundColor: Colors.white,
++                          disabledForegroundColor: Colors.white,
++                          elevation: 0,
++                          shape: RoundedRectangleBorder(
++                              borderRadius: BorderRadius.circular(8)),
++                        ),
++                        child: const Text('连接',
++                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
++                      ),
++                    ),
++                  ],
++                ),
++                const SizedBox(height: 22),
++                Divider(height: 1, color: dividerColor),
++                const SizedBox(height: 16),
++                Row(
++                  children: [
++                    Text(
++                      '最近连接',
++                      style: TextStyle(
++                        fontSize: 13.5,
++                        fontWeight: FontWeight.w500,
++                        color: titleColor,
++                      ),
++                    ),
++                    const Spacer(),
++                    if (_recentPeers.peers.isNotEmpty)
++                      InkWell(
++                        onTap: _clearAllRecent,
++                        borderRadius: BorderRadius.circular(6),
++                        child: Padding(
++                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
++                          child: Row(
++                            mainAxisSize: MainAxisSize.min,
++                            children: [
++                              Icon(Icons.delete_outline_rounded, size: 15, color: subColor),
++                              const SizedBox(width: 4),
++                              Text('清除记录', style: TextStyle(fontSize: 12.5, color: subColor)),
++                            ],
++                          ),
++                        ),
++                      ),
++                  ],
++                ),
++                const SizedBox(height: 12),
++                if (_recentPeers.peers.isEmpty)
++                  Padding(
++                    padding: const EdgeInsets.symmetric(vertical: 14),
++                    child: Text('暂无最近连接记录', style: TextStyle(fontSize: 12.5, color: subColor)),
++                  )
++                else
++                  Wrap(
++                    spacing: 12,
++                    runSpacing: 10,
++                    children: _recentPeers.peers.take(12).map((peer) {
++                      final isFav = _favIdSet.contains(peer.id);
++                      return Container(
++                        width: 152,
++                        height: 36,
++                        padding: const EdgeInsets.symmetric(horizontal: 10),
++                        decoration: BoxDecoration(
++                          color: isDark ? const Color(0xFF161920) : Colors.white,
++                          borderRadius: BorderRadius.circular(8),
++                          border: Border.all(color: dividerColor),
++                        ),
++                        child: Row(
++                          children: [
++                            InkWell(
++                              onTap: () => _toggleFavorite(peer.id),
++                              child: Icon(
++                                isFav ? Icons.star_rounded : Icons.star_border_rounded,
++                                size: 16,
++                                color: isFav ? const Color(0xFFF59E0B) : subColor,
++                              ),
++                            ),
++                            const SizedBox(width: 6),
++                            Expanded(
++                              child: InkWell(
++                                onTap: () => connect(context, peer.id),
++                                child: Text(
++                                  peer.alias.isNotEmpty ? peer.alias : peer.id,
++                                  overflow: TextOverflow.ellipsis,
++                                  style: TextStyle(fontSize: 13, color: titleColor),
++                                ),
++                              ),
++                            ),
++                            InkWell(
++                              onTap: () => _removeRecentPeer(peer.id),
++                              child: Icon(Icons.close_rounded, size: 15, color: subColor),
++                            ),
++                          ],
++                        ),
++                      );
++                    }).toList(),
++                  ),
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  /// Page D: Favorites (Screenshot 7 exact structure)
++  Widget _buildFavoritesPage(
++      BuildContext context, bool isDark, Color dividerColor) {
++    final favList = _favPeers.peers;
++    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++
++    return Padding(
++      padding: const EdgeInsets.fromLTRB(36, 26, 36, 24),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Row(
++            children: [
++              Text(
++                '收藏设备',
++                style: TextStyle(
++                  fontSize: 22,
++                  fontWeight: FontWeight.w700,
++                  color: titleColor,
++                ),
++              ),
++              const Spacer(),
++              SizedBox(
++                height: 36,
++                child: OutlinedButton(
++                  onPressed: _showAddFavoriteDialog,
++                  style: OutlinedButton.styleFrom(
++                    foregroundColor: titleColor,
++                    side: BorderSide(color: dividerColor),
++                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
++                  ),
++                  child: const Text('添加收藏设备', style: TextStyle(fontSize: 13)),
++                ),
++              ),
++            ],
++          ),
++          const SizedBox(height: 20),
++          Expanded(
++            child: favList.isEmpty
++                ? _buildEmptyState('暂无收藏', '', isDark)
++                : GridView.builder(
++                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
++                      maxCrossAxisExtent: 260,
++                      mainAxisExtent: 128,
++                      crossAxisSpacing: 16,
++                      mainAxisSpacing: 16,
++                    ),
++                    itemCount: favList.length,
++                    itemBuilder: (_, idx) =>
++                        _buildDeviceGridCard(favList[idx], isDark, dividerColor),
++                  ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Widget _buildDeviceGridCard(Peer peer, bool isDark, Color dividerColor) {
++    final isFav = _favIdSet.contains(peer.id);
++    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
++
++    return InkWell(
++      onTap: () => _shell.openDevice(peer.id),
++      borderRadius: BorderRadius.circular(12),
++      child: Container(
++        padding: const EdgeInsets.all(14),
++        decoration: BoxDecoration(
++          color: isDark ? const Color(0xFF1B1E26) : Colors.white,
++          borderRadius: BorderRadius.circular(12),
++          border: Border.all(color: dividerColor),
++        ),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Row(
++              children: [
++                Container(
++                  width: 30,
++                  height: 30,
++                  decoration: BoxDecoration(
++                    color: peer.online
++                        ? const Color(0xFF2B73FF)
++                        : (isDark ? const Color(0xFF3A4150) : const Color(0xFFA9B1BC)),
++                    borderRadius: BorderRadius.circular(7),
++                  ),
++                  child: const Icon(Icons.desktop_windows_rounded,
++                      color: Colors.white, size: 16),
++                ),
++                const SizedBox(width: 10),
++                Expanded(
++                  child: Column(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: [
++                      Text(
++                        _peerDisplayName(peer),
++                        overflow: TextOverflow.ellipsis,
++                        style: TextStyle(
++                          fontSize: 14,
++                          fontWeight: FontWeight.w600,
++                          color: titleColor,
++                        ),
++                      ),
++                      Text(
++                        _formatId(peer.id),
++                        style: TextStyle(fontSize: 11.5, color: subColor),
++                      ),
++                    ],
++                  ),
++                ),
++                IconButton(
++                  icon: Icon(
++                    isFav ? Icons.star_rounded : Icons.star_border_rounded,
++                    size: 18,
++                    color: isFav ? const Color(0xFFF59E0B) : subColor,
++                  ),
++                  splashRadius: 16,
++                  onPressed: () => _toggleFavorite(peer.id),
++                ),
++              ],
++            ),
++            const Spacer(),
++            Row(
++              children: [
++                Expanded(
++                  child: SizedBox(
++                    height: 30,
++                    child: ElevatedButton(
++                      onPressed: () => connect(context, peer.id),
++                      style: ElevatedButton.styleFrom(
++                        backgroundColor: const Color(0xFF2B73FF),
++                        foregroundColor: Colors.white,
++                        elevation: 0,
++                        padding: EdgeInsets.zero,
++                        shape: RoundedRectangleBorder(
++                            borderRadius: BorderRadius.circular(6)),
++                      ),
++                      child: const Text('进入桌面', style: TextStyle(fontSize: 12)),
++                    ),
++                  ),
++                ),
++                const SizedBox(width: 8),
++                SizedBox(
++                  height: 30,
++                  width: 34,
++                  child: OutlinedButton(
++                    onPressed: () => connect(context, peer.id, isFileTransfer: true),
++                    style: OutlinedButton.styleFrom(
++                      padding: EdgeInsets.zero,
++                      side: BorderSide(color: dividerColor),
++                      shape: RoundedRectangleBorder(
++                          borderRadius: BorderRadius.circular(6)),
++                    ),
++                    child: Icon(Icons.drive_file_move_outlined, size: 16, color: subColor),
++                  ),
++                ),
++              ],
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++
++  Widget _buildEmptyState(String title, String subtitle, bool isDark) {
++    return Center(
++      child: Column(
++        mainAxisSize: MainAxisSize.min,
++        children: [
++          Container(
++            width: 84,
++            height: 84,
++            decoration: BoxDecoration(
++              color: isDark ? const Color(0xFF1E293B) : const Color(0xFFEAF3FF),
++              borderRadius: BorderRadius.circular(22),
++            ),
++            child: const Icon(
++              Icons.inventory_2_outlined,
++              size: 40,
++              color: Color(0xFF60A5FA),
++            ),
++          ),
++          const SizedBox(height: 16),
++          Text(
++            title,
++            style: TextStyle(
++              fontSize: 15,
++              fontWeight: FontWeight.w500,
++              color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4E5969),
++            ),
++          ),
++          if (subtitle.isNotEmpty) ...[
++            const SizedBox(height: 6),
++            Text(
++              subtitle,
++              style: TextStyle(
++                fontSize: 12.5,
++                color: isDark ? const Color(0xFF6B7280) : const Color(0xFF86909C),
++              ),
++            ),
++          ],
++        ],
++      ),
++    );
++  }
++
++  /// Page E: Settings (Screenshot 5 clean underline tabs + rounded option cards)
++  Widget _buildSettingsPage(
++      BuildContext context, bool isDark, Color dividerColor) {
++    const tabs = ['常规', '安全', '显示与画质', '网络', '关于'];
++    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
++
++    return Obx(() {
++      final activeTab = _shell.settingsTabIndex.value.clamp(0, tabs.length - 1);
++      return Padding(
++        padding: const EdgeInsets.fromLTRB(36, 26, 36, 24),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Text(
++              '设置',
++              style: TextStyle(
++                fontSize: 22,
++                fontWeight: FontWeight.w700,
++                color: titleColor,
++              ),
++            ),
++            const SizedBox(height: 18),
++            // Horizontal underline tabs
++            Row(
++              children: List.generate(tabs.length, (i) {
++                final selected = i == activeTab;
++                return Padding(
++                  padding: const EdgeInsets.only(right: 28),
++                  child: InkWell(
++                    onTap: () => _shell.settingsTabIndex.value = i,
++                    borderRadius: BorderRadius.circular(4),
++                    child: Column(
++                      mainAxisSize: MainAxisSize.min,
++                      children: [
++                        Padding(
++                          padding: const EdgeInsets.symmetric(vertical: 6),
++                          child: Text(
++                            tabs[i],
++                            style: TextStyle(
++                              fontSize: 14.5,
++                              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
++                              color: selected ? const Color(0xFF2B73FF) : subColor,
++                            ),
++                          ),
++                        ),
++                        Container(
++                          width: 24,
++                          height: 2.5,
++                          decoration: BoxDecoration(
++                            color: selected ? const Color(0xFF2B73FF) : Colors.transparent,
++                            borderRadius: BorderRadius.circular(2),
++                          ),
++                        ),
++                      ],
++                    ),
++                  ),
++                );
++              }),
++            ),
++            const SizedBox(height: 16),
++            Expanded(
++              child: ListView(
++                children: [
++                  if (activeTab == 0) ..._buildGeneralSettings(isDark, dividerColor),
++                  if (activeTab == 1) ..._buildSecuritySettings(isDark, dividerColor),
++                  if (activeTab == 2) ..._buildDisplaySettings(isDark, dividerColor),
++                  if (activeTab == 3) ..._buildNetworkSettings(isDark, dividerColor),
++                  if (activeTab == 4) ..._buildAboutSettings(isDark, dividerColor),
++                ],
++              ),
++            ),
++          ],
++        ),
++      );
++    });
++  }
++
++  List<Widget> _buildGeneralSettings(bool isDark, Color dividerColor) {
++    final themePref = MyTheme.getThemeModePreference();
++    final currentLang = bind.mainGetLocalOption(key: kCommConfKeyLang);
++    final langKey = (currentLang == 'en') ? 'en' : 'zh-cn';
++    final autoUpdate = bind.mainGetLocalOption(key: 'remoto-auto-update') != 'N';
++    final hwcodec = bind.mainGetOptionSync(key: kOptionEnableHwcodec) != 'N';
++
++    return [
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.palette_outlined,
++        title: '外观主题',
++        subtitle: '默认浅色风格，也可切换深色或跟随系统',
++        trailing: _SegmentedPills<ThemeMode>(
++          isDark: isDark,
++          value: themePref,
++          items: const {
++            ThemeMode.light: '浅色',
++            ThemeMode.dark: '深色',
++            ThemeMode.system: '跟随系统',
++          },
++          onChanged: (m) async {
++            await MyTheme.changeDarkMode(m);
++            if (mounted) setState(() {});
++          },
++        ),
++      ),
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.translate_rounded,
++        title: '界面语言',
++        subtitle: '仅保留简体中文与 English',
++        trailing: _SegmentedPills<String>(
++          isDark: isDark,
++          value: langKey,
++          items: const {'zh-cn': '简体中文', 'en': 'English'},
++          onChanged: (key) async {
++            await bind.mainSetLocalOption(key: kCommConfKeyLang, value: key);
++            reloadAllWindows();
++            bind.mainChangeLanguage(lang: key);
++            if (mounted) setState(() {});
++          },
++        ),
++      ),
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.system_update_alt_rounded,
++        title: '启动时自动检查更新',
++        subtitle: '检测到新版本时弹窗提示，支持一键静默覆盖重启',
++        trailing: Switch(
++          value: autoUpdate,
++          activeColor: Colors.white,
++          activeTrackColor: const Color(0xFF2B73FF),
++          onChanged: (v) async {
++            await bind.mainSetLocalOption(
++                key: 'remoto-auto-update', value: v ? 'Y' : 'N');
++            if (mounted) setState(() {});
++          },
++        ),
++      ),
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.memory_rounded,
++        title: '硬件编解码加速',
++        subtitle: '开启 GPU 硬件编解码以降低延迟并稳定 60/120 FPS',
++        trailing: Switch(
++          value: hwcodec,
++          activeColor: Colors.white,
++          activeTrackColor: const Color(0xFF2B73FF),
++          onChanged: (v) async {
++            await bind.mainSetOption(
++                key: kOptionEnableHwcodec, value: v ? 'Y' : 'N');
++            if (mounted) setState(() {});
++          },
++        ),
++      ),
++    ];
++  }
++
++  List<Widget> _buildSecuritySettings(bool isDark, Color dividerColor) {
++    final serverModel = Provider.of<ServerModel>(context, listen: false);
++    final method = serverModel.verificationMethod;
++
++    return [
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.verified_user_outlined,
++        title: '连接验证方式',
++        subtitle: '控制外部设备连接本机时使用的密码类型',
++        trailing: _SegmentedPills<String>(
++          isDark: isDark,
++          value: method,
++          items: const {
++            kUseTemporaryPassword: '临时密码',
++            kUsePermanentPassword: '固定密码',
++            kUseBothPasswords: '两者皆可',
++          },
++          onChanged: (v) async {
++            await serverModel.setVerificationMethod(v);
++            if (mounted) setState(() {});
++          },
++        ),
++      ),
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.lock_outline_rounded,
++        title: '设置固定访问密码',
++        subtitle: '设置后无需每次查看临时验证码即可无人值守连接本机',
++        trailing: OutlinedButton(
++          onPressed: _showSetPermanentPasswordDialog,
++          style: OutlinedButton.styleFrom(
++            side: BorderSide(color: dividerColor),
++            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
++          ),
++          child: const Text('设置密码', style: TextStyle(fontSize: 13)),
++        ),
++      ),
++    ];
++  }
++
++  Future<void> _showSetPermanentPasswordDialog() async {
++    final pwdCtrl = TextEditingController();
++    final confirmCtrl = TextEditingController();
++    final ok = await showDialog<bool>(
++      context: context,
++      builder: (ctx) => AlertDialog(
++        title: const Text('设置固定密码'),
++        content: SizedBox(
++          width: 340,
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              TextField(
++                controller: pwdCtrl,
++                obscureText: true,
++                autofocus: true,
++                decoration: const InputDecoration(labelText: '新密码（至少 6 位）'),
++              ),
++              const SizedBox(height: 12),
++              TextField(
++                controller: confirmCtrl,
++                obscureText: true,
++                decoration: const InputDecoration(labelText: '确认新密码'),
++              ),
++            ],
++          ),
++        ),
++        actions: [
++          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
++          ElevatedButton(
++            onPressed: () => Navigator.pop(ctx, true),
++            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
++            child: const Text('保存', style: TextStyle(color: Colors.white)),
++          ),
++        ],
++      ),
++    );
++    if (ok == true) {
++      final p1 = pwdCtrl.text;
++      if (p1.length < 6) {
++        _toast('密码长度不能少于 6 位');
++        return;
++      }
++      if (p1 != confirmCtrl.text) {
++        _toast('两次输入的密码不一致');
++        return;
++      }
++      final res = await bind.mainSetPermanentPasswordWithResult(password: p1);
++      _toast(res ? '固定密码已保存' : '保存固定密码失败');
++    }
++  }
++
++  List<Widget> _buildDisplaySettings(bool isDark, Color dividerColor) {
++    final fpsRaw = bind.mainGetOptionSync(key: 'custom-fps');
++    final parsedFps = int.tryParse(fpsRaw) ?? 60;
++    final fpsTier = parsedFps <= 30 ? 30 : (parsedFps >= 100 ? 120 : 60);
++
++    final qualityRaw = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
++    final quality = qualityRaw.isEmpty ? kRemoteImageQualityBalanced : qualityRaw;
++
++    return [
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.speed_rounded,
++        title: '目标帧率 (FPS)',
++        subtitle: '默认 60 FPS 起步，弱网优先降码率保帧率，高刷屏可选 120 FPS',
++        trailing: _SegmentedPills<int>(
++          isDark: isDark,
++          value: fpsTier,
++          items: const {30: '30 FPS', 60: '60 FPS', 120: '120 FPS'},
++          onChanged: (v) async {
++            await bind.mainSetOption(key: 'custom-fps', value: '$v');
++            if (mounted) setState(() {});
++            _toast('目标帧率已设为 $v FPS');
++          },
++        ),
++      ),
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.hd_outlined,
++        title: '默认画面质量',
++        subtitle: '控制远程桌面初始码率档位',
++        trailing: _SegmentedPills<String>(
++          isDark: isDark,
++          value: (quality == kRemoteImageQualityBest ||
++                  quality == kRemoteImageQualityLow)
++              ? quality
++              : kRemoteImageQualityBalanced,
++          items: const {
++            kRemoteImageQualityLow: '流畅优先',
++            kRemoteImageQualityBalanced: '均衡',
++            kRemoteImageQualityBest: '画质优先',
++          },
++          onChanged: (v) async {
++            await bind.mainSetUserDefaultOption(
++                key: kOptionImageQuality, value: v);
++            if (mounted) setState(() {});
++          },
++        ),
++      ),
++    ];
++  }
++
++  List<Widget> _buildNetworkSettings(bool isDark, Color dividerColor) {
++    return [
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.dns_outlined,
++        title: 'ID / 中继服务器',
++        subtitle: '配置自建信令服务器与纯 UDP 中继节点（已自动绕过 VPN/TUN）',
++        trailing: ElevatedButton(
++          onPressed: () => showServerSettings(gFFI.dialogManager, setState),
++          style: ElevatedButton.styleFrom(
++            backgroundColor: const Color(0xFF2B73FF),
++            foregroundColor: Colors.white,
++            elevation: 0,
++            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
++          ),
++          child: const Text('配置服务器', style: TextStyle(fontSize: 13)),
++        ),
++      ),
++    ];
++  }
++
++  List<Widget> _buildAboutSettings(bool isDark, Color dividerColor) {
++    final updater = RemotoUpdaterController.instance;
++    return [
++      _SettingsCard(
++        isDark: isDark,
++        dividerColor: dividerColor,
++        icon: Icons.rocket_launch_outlined,
++        title: 'RemotoControl v$kRemotoAppVersion',
++        subtitle: '纯 UDP 低延迟远程桌面客户端 · 支持应用内一键静默更新',
++        trailing: Obx(() => ElevatedButton(
++              onPressed: updater.checking.value
++                  ? null
++                  : () async {
++                      final info = await updater.checkForUpdate(silent: false);
++                      if (!mounted) return;
++                      if (info != null) {
++                        showRemotoUpdateDialog(context, info);
++                      } else {
++                        _toast(updater.statusText.value.isNotEmpty
++                            ? updater.statusText.value
++                            : '当前已是最新版本 ($kRemotoAppVersion)');
++                      }
++                    },
++              style: ElevatedButton.styleFrom(
++                backgroundColor: const Color(0xFF2B73FF),
++                foregroundColor: Colors.white,
++                elevation: 0,
++                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
++              ),
++              child: Text(
++                updater.checking.value ? '检查中...' : '检查更新',
++                style: const TextStyle(fontSize: 13),
++              ),
++            )),
++      ),
++    ];
++  }
++
++  String _verificationLabel(String method) {
++    switch (method) {
++      case kUsePermanentPassword:
++        return '仅使用固定密码';
++      case kUseBothPasswords:
++        return '临时验证码或固定密码';
++      default:
++        return '仅使用临时验证码';
++    }
++  }
++}
++
++class _SidebarGroupHeader extends StatelessWidget {
++  final IconData icon;
++  final String title;
++  final bool expanded;
++  final Color color;
++  final VoidCallback onTap;
++
++  const _SidebarGroupHeader({
++    required this.icon,
++    required this.title,
++    required this.expanded,
++    required this.color,
++    required this.onTap,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    return InkWell(
++      onTap: onTap,
++      child: Padding(
++        padding: const EdgeInsets.fromLTRB(16, 8, 14, 6),
++        child: Row(
++          children: [
++            Icon(icon, size: 16, color: color),
++            const SizedBox(width: 8),
++            Expanded(
++              child: Text(
++                title,
++                style: TextStyle(
++                  fontSize: 13,
++                  fontWeight: FontWeight.w500,
++                  color: color,
++                ),
++              ),
++            ),
++            Icon(
++              expanded
++                  ? Icons.keyboard_arrow_up_rounded
++                  : Icons.keyboard_arrow_down_rounded,
++              size: 18,
++              color: color,
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _SidebarNavItem extends StatelessWidget {
++  final bool selected;
++  final bool isDark;
++  final Widget leading;
++  final String label;
++  final VoidCallback onTap;
++
++  const _SidebarNavItem({
++    required this.selected,
++    required this.isDark,
++    required this.leading,
++    required this.label,
++    required this.onTap,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    final bg = selected
++        ? (isDark ? const Color(0xFF232834) : const Color(0xFFE7ECF4))
++        : Colors.transparent;
++    final textColor = selected
++        ? (isDark ? Colors.white : const Color(0xFF1D2129))
++        : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48));
++
++    return Padding(
++      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
++      child: InkWell(
++        onTap: onTap,
++        borderRadius: BorderRadius.circular(8),
++        child: Container(
++          height: 38,
++          decoration: BoxDecoration(
++            color: bg,
++            borderRadius: BorderRadius.circular(8),
++          ),
++          child: Row(
++            children: [
++              // Left blue active indicator pill
++              Container(
++                width: 3.5,
++                height: 18,
++                decoration: BoxDecoration(
++                  color: selected ? const Color(0xFF2B73FF) : Colors.transparent,
++                  borderRadius: BorderRadius.circular(2),
++                ),
++              ),
++              const SizedBox(width: 6),
++              leading,
++              const SizedBox(width: 10),
++              Expanded(
++                child: Text(
++                  label,
++                  overflow: TextOverflow.ellipsis,
++                  style: TextStyle(
++                    fontSize: 13.5,
++                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
++                    color: textColor,
++                  ),
++                ),
++              ),
++              const SizedBox(width: 8),
++            ],
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++class _HeroActionItem extends StatelessWidget {
++  final IconData icon;
++  final String label;
++  final bool isDark;
++  final VoidCallback onTap;
++
++  const _HeroActionItem({
++    required this.icon,
++    required this.label,
++    required this.isDark,
++    required this.onTap,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    final color = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++    return InkWell(
++      onTap: onTap,
++      child: Center(
++        child: Row(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Icon(icon, size: 18, color: color),
++            const SizedBox(width: 8),
++            Text(
++              label,
++              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: color),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _SettingsCard extends StatelessWidget {
++  final bool isDark;
++  final Color dividerColor;
++  final IconData icon;
++  final String title;
++  final String subtitle;
++  final Widget trailing;
++
++  const _SettingsCard({
++    required this.isDark,
++    required this.dividerColor,
++    required this.icon,
++    required this.title,
++    required this.subtitle,
++    required this.trailing,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
++    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
++    return Container(
++      margin: const EdgeInsets.only(bottom: 12),
++      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
++      decoration: BoxDecoration(
++        color: isDark ? const Color(0xFF1B1E26) : Colors.white,
++        borderRadius: BorderRadius.circular(12),
++        border: Border.all(color: dividerColor),
++      ),
++      child: Row(
++        children: [
++          Icon(icon, size: 22, color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF333B48)),
++          const SizedBox(width: 16),
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(
++                  title,
++                  style: TextStyle(
++                    fontSize: 14.5,
++                    fontWeight: FontWeight.w500,
++                    color: titleColor,
++                  ),
++                ),
++                const SizedBox(height: 3),
++                Text(
++                  subtitle,
++                  style: TextStyle(fontSize: 12, color: subColor),
++                ),
++              ],
++            ),
++          ),
++          const SizedBox(width: 16),
++          trailing,
++        ],
++      ),
++    );
++  }
++}
++
++class _SegmentedPills<T> extends StatelessWidget {
++  final bool isDark;
++  final T value;
++  final Map<T, String> items;
++  final ValueChanged<T> onChanged;
++
++  const _SegmentedPills({
++    required this.isDark,
++    required this.value,
++    required this.items,
++    required this.onChanged,
++  });
++
++  @override
++  Widget build(BuildContext context) {
++    return Container(
++      padding: const EdgeInsets.all(3),
++      decoration: BoxDecoration(
++        color: isDark ? const Color(0xFF14161B) : const Color(0xFFF2F4F7),
++        borderRadius: BorderRadius.circular(8),
++      ),
++      child: Row(
++        mainAxisSize: MainAxisSize.min,
++        children: items.entries.map((e) {
++          final selected = e.key == value;
++          return InkWell(
++            onTap: () => onChanged(e.key),
++            borderRadius: BorderRadius.circular(6),
++            child: Container(
++              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
++              decoration: BoxDecoration(
++                color: selected ? const Color(0xFF2B73FF) : Colors.transparent,
++                borderRadius: BorderRadius.circular(6),
++              ),
++              child: Text(
++                e.value,
++                style: TextStyle(
++                  fontSize: 12.5,
++                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
++                  color: selected
++                      ? Colors.white
++                      : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4E5969)),
++                ),
++              ),
++            ),
++          );
++        }).toList(),
++      ),
++    );
++  }
++}
++
++class _WindowControlBtn extends StatefulWidget {
++  final IconData icon;
++  final double size;
++  final Color color;
++  final bool isClose;
++  final VoidCallback onTap;
++
++  const _WindowControlBtn({
++    required this.icon,
++    this.size = 18,
++    required this.color,
++    this.isClose = false,
++    required this.onTap,
++  });
++
++  @override
++  State<_WindowControlBtn> createState() => _WindowControlBtnState();
++}
++
++class _WindowControlBtnState extends State<_WindowControlBtn> {
++  bool _hover = false;
++
++  @override
++  Widget build(BuildContext context) {
++    final bg = _hover
++        ? (widget.isClose ? const Color(0xFFE81123) : Colors.black.withOpacity(0.06))
++        : Colors.transparent;
++    final fg = (_hover && widget.isClose) ? Colors.white : widget.color;
++    return MouseRegion(
++      onEnter: (_) => setState(() => _hover = true),
++      onExit: (_) => setState(() => _hover = false),
++      child: GestureDetector(
++        onTap: widget.onTap,
++        child: Container(
++          width: 38,
++          height: 32,
++          decoration: BoxDecoration(
++            color: bg,
++            borderRadius: BorderRadius.circular(6),
++          ),
++          child: Center(
++            child: Icon(widget.icon, size: widget.size, color: fg),
++          ),
++        ),
++      ),
++    );
++  }
++}
++
++/// Original crisp geometric RemotoControl brand mark (not copied from any third party).
++class _RemotoBrandLogo extends StatelessWidget {
++  final double size;
++  const _RemotoBrandLogo({required this.size});
++
++  @override
++  Widget build(BuildContext context) {
++    return Container(
++      width: size,
++      height: size,
++      decoration: BoxDecoration(
++        borderRadius: BorderRadius.circular(size * 0.28),
++        gradient: const LinearGradient(
++          begin: Alignment.topLeft,
++          end: Alignment.bottomRight,
++          colors: [Color(0xFF38BDF8), Color(0xFF2B73FF)],
++        ),
++      ),
++      child: Center(
++        child: Icon(
++          Icons.bolt_rounded,
++          color: Colors.white,
++          size: size * 0.68,
++        ),
++      ),
++    );
++  }
++}
++
++/// Original abstract flowing wave painter for the hero preview card backdrop.
++class _RemotoHeroWavePainter extends CustomPainter {
++  final bool isDark;
++  _RemotoHeroWavePainter({required this.isDark});
++
++  @override
++  void paint(Canvas canvas, Size size) {
++    final rect = Offset.zero & size;
++    final bgPaint = Paint()
++      ..shader = LinearGradient(
++        begin: Alignment.topLeft,
++        end: Alignment.bottomRight,
++        colors: isDark
++            ? const [Color(0xFF0F172A), Color(0xFF1E3A8A), Color(0xFF1D4ED8)]
++            : const [Color(0xFFBFD7FF), Color(0xFF5B9BFF), Color(0xFF1D5BFF)],
++      ).createShader(rect);
++    canvas.drawRect(rect, bgPaint);
++
++    // Draw 3 smooth layered translucent ribbons
++    for (var i = 0; i < 3; i++) {
++      final path = Path();
++      final baseY = size.height * (0.28 + i * 0.22);
++      path.moveTo(0, baseY);
++      for (double x = 0; x <= size.width; x += 24) {
++        final t = x / size.width;
++        final y = baseY +
++            math.sin(t * math.pi * 2 + i * 1.1) * (24 + i * 8) +
++            math.cos(t * math.pi + i) * 14;
++        path.lineTo(x, y);
++      }
++      path.lineTo(size.width, size.height);
++      path.lineTo(0, size.height);
++      path.close();
++
++      final wavePaint = Paint()
++        ..shader = LinearGradient(
++          begin: Alignment.topCenter,
++          end: Alignment.bottomCenter,
++          colors: [
++            Colors.white.withOpacity(0.16 - i * 0.03),
++            const Color(0xFF0B3BCE).withOpacity(0.28 + i * 0.08),
++          ],
++        ).createShader(rect);
++      canvas.drawPath(path, wavePaint);
++    }
++  }
++
++  @override
++  bool shouldRepaint(covariant _RemotoHeroWavePainter oldDelegate) =>
++      oldDelegate.isDark != isDark;
++}
+diff --git a/flutter/lib/desktop/widgets/remote_toolbar.dart b/flutter/lib/desktop/widgets/remote_toolbar.dart
+index 725be58..f9b99cf 100644
+--- a/flutter/lib/desktop/widgets/remote_toolbar.dart
++++ b/flutter/lib/desktop/widgets/remote_toolbar.dart
+@@ -1768,6 +1768,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+         viewStyle(customPercent: _customPercent),
+         scrollStyle(state, colorScheme),
+         imageQuality(),
++        fpsTier(),
+         codec(),
+         if (ffi.connType == ConnType.defaultConn)
+           _ResolutionsMenu(
+@@ -1990,6 +1991,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+         });
+   }
+ 
++  fpsTier() {
++    return futureBuilder(
++      future: () async {
++        final sessionFps = await bind.sessionGetOption(
++            sessionId: widget.ffi.sessionId, arg: 'custom-fps');
++        final globalFps = bind.mainGetOptionSync(key: 'custom-fps');
++        final raw = (sessionFps != null && sessionFps.isNotEmpty)
++            ? sessionFps
++            : (globalFps.isNotEmpty ? globalFps : '60');
++        final parsed = int.tryParse(raw) ?? 60;
++        if (parsed <= 30) return 30;
++        if (parsed >= 100) return 120;
++        return 60;
++      }(),
++      hasData: (data) {
++        final current = data as int;
++        onChanged(int? value) async {
++          if (value == null) return;
++          await bind.sessionSetCustomFps(
++              sessionId: widget.ffi.sessionId, fps: value);
++          await bind.mainSetOption(key: 'custom-fps', value: '$value');
++        }
++
++        return _SubmenuButton(
++          ffi: widget.ffi,
++          child: const Text('帧率 (FPS)'),
++          menuChildren: const [30, 60, 120]
++              .map((fps) => RdoMenuButton<int>(
++                    value: fps,
++                    groupValue: current,
++                    onChanged: onChanged,
++                    child: Text('$fps FPS'),
++                    ffi: ffi,
++                  ))
++              .toList(),
++        );
++      },
++    );
++  }
++
+   codec() {
+     return futureBuilder(
+         future: toolbarCodec(context, id, ffi),
+diff --git a/flutter/lib/utils/remoto_updater.dart b/flutter/lib/utils/remoto_updater.dart
+new file mode 100644
+index 0000000..24c7562
+--- /dev/null
++++ b/flutter/lib/utils/remoto_updater.dart
+@@ -0,0 +1,618 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'dart:typed_data';
++
++import 'package:flutter/material.dart';
++import 'package:get/get.dart';
++
++/// Current RemotoControl release version injected at CI build time via
++/// `--dart-define=APP_VERSION=x.y.z`.
++const String kRemotoAppVersion =
++    String.fromEnvironment('APP_VERSION', defaultValue: '3.1.0');
++
++const String kRemotoLatestJsonUrl =
++    'https://github.com/AdaSeraph/RemoteControl/releases/latest/download/latest.json';
++
++/// Candidate URL prefixes: direct GitHub first, followed by China-friendly mirrors.
++const List<String> _kMirrorPrefixes = [
++  '',
++  'https://gh-proxy.com/',
++  'https://ghfast.top/',
++  'https://mirror.ghproxy.com/',
++];
++
++class RemotoReleaseInfo {
++  final String version;
++  final String tag;
++  final String notes;
++  final String exeName;
++  final String downloadUrl;
++  final String sha256;
++
++  const RemotoReleaseInfo({
++    required this.version,
++    required this.tag,
++    required this.notes,
++    required this.exeName,
++    required this.downloadUrl,
++    required this.sha256,
++  });
++
++  factory RemotoReleaseInfo.fromJson(Map<String, dynamic> json) {
++    return RemotoReleaseInfo(
++      version: (json['version'] ?? '').toString().trim(),
++      tag: (json['tag'] ?? '').toString().trim(),
++      notes: (json['notes'] ?? '').toString().trim(),
++      exeName: (json['exe_name'] ?? '').toString().trim(),
++      downloadUrl: (json['download_url'] ?? '').toString().trim(),
++      sha256: (json['sha256'] ?? '').toString().trim().toLowerCase(),
++    );
++  }
++}
++
++/// Compare two semver-like strings (e.g. "3.1.15" vs "3.1.14").
++/// Returns > 0 if [remote] is newer than [local].
++int compareRemotoVersions(String remote, String local) {
++  List<int> parse(String v) {
++    final cleaned = v.trim().replaceFirst(RegExp(r'^[vV]'), '');
++    final core = cleaned.split('-').first.split('+').first;
++    return core
++        .split('.')
++        .map((p) => int.tryParse(p) ?? 0)
++        .toList(growable: false);
++  }
++
++  final r = parse(remote);
++  final l = parse(local);
++  final len = r.length > l.length ? r.length : l.length;
++  for (var i = 0; i < len; i++) {
++    final rv = i < r.length ? r[i] : 0;
++    final lv = i < l.length ? l[i] : 0;
++    if (rv != lv) return rv - lv;
++  }
++  return 0;
++}
++
++class RemotoUpdaterController extends GetxController {
++  static RemotoUpdaterController get instance {
++    if (!Get.isRegistered<RemotoUpdaterController>()) {
++      Get.put(RemotoUpdaterController(), permanent: true);
++    }
++    return Get.find<RemotoUpdaterController>();
++  }
++
++  final RxBool hasUpdate = false.obs;
++  final RxBool checking = false.obs;
++  final RxBool downloading = false.obs;
++  final RxDouble downloadProgress = 0.0.obs;
++  final RxString statusText = ''.obs;
++  final Rxn<RemotoReleaseInfo> latestRelease = Rxn<RemotoReleaseInfo>();
++
++  bool _promptShownForVersion = false;
++
++  /// Check GitHub Releases `latest.json` (with China mirror fallback).
++  /// Returns the [RemotoReleaseInfo] if a newer version is available.
++  Future<RemotoReleaseInfo?> checkForUpdate({bool silent = true}) async {
++    if (checking.value) return latestRelease.value;
++    checking.value = true;
++    if (!silent) {
++      statusText.value = '';
++    }
++    try {
++      final body = await _fetchJsonWithFallback(kRemotoLatestJsonUrl);
++      if (body == null) {
++        if (!silent) {
++          statusText.value = '检查更新失败，请检查网络连接';
++        }
++        return null;
++      }
++      final map = jsonDecode(body) as Map<String, dynamic>;
++      final info = RemotoReleaseInfo.fromJson(map);
++      if (info.version.isEmpty || info.downloadUrl.isEmpty) {
++        return null;
++      }
++      latestRelease.value = info;
++      if (compareRemotoVersions(info.version, kRemotoAppVersion) > 0) {
++        hasUpdate.value = true;
++        return info;
++      } else {
++        hasUpdate.value = false;
++        if (!silent) {
++          statusText.value = '当前已是最新版本 ($kRemotoAppVersion)';
++        }
++        return null;
++      }
++    } catch (e) {
++      debugPrint('RemotoUpdater checkForUpdate error: $e');
++      if (!silent) {
++        statusText.value = '检查更新失败: $e';
++      }
++      return null;
++    } finally {
++      checking.value = false;
++    }
++  }
++
++  /// Auto-check once on startup and show the UU-style modal if an update exists.
++  Future<void> checkAndPromptOnStartup(BuildContext context) async {
++    if (_promptShownForVersion) return;
++    final info = await checkForUpdate(silent: true);
++    if (info != null && context.mounted && !_promptShownForVersion) {
++      _promptShownForVersion = true;
++      showRemotoUpdateDialog(context, info);
++    }
++  }
++
++  /// Download installer with mirror fallback, verify SHA256, run silently & exit.
++  Future<void> downloadAndInstall(RemotoReleaseInfo info) async {
++    if (downloading.value) return;
++    downloading.value = true;
++    downloadProgress.value = 0.0;
++    statusText.value = '正在连接下载节点...';
++
++    final tempDir = Directory.systemTemp;
++    final fileName = info.exeName.isNotEmpty
++        ? info.exeName
++        : 'RemotoControl-${info.tag}-win64.exe';
++    final outFile = File('${tempDir.path}${Platform.pathSeparator}$fileName');
++
++    try {
++      bool downloaded = false;
++      String? lastErr;
++
++      for (final prefix in _kMirrorPrefixes) {
++        final url = prefix.isEmpty ? info.downloadUrl : '$prefix${info.downloadUrl}';
++        final client = HttpClient()
++          ..connectionTimeout = const Duration(seconds: 12);
++        try {
++          statusText.value = prefix.isEmpty ? '正在下载更新包...' : '正在通过加速节点下载...';
++          final req = await client.getUrl(Uri.parse(url));
++          req.headers.set(HttpHeaders.userAgentHeader, 'RemotoControl/$kRemotoAppVersion');
++          final resp = await req.close();
++          if (resp.statusCode != 200) {
++            lastErr = 'HTTP ${resp.statusCode}';
++            client.close(force: true);
++            continue;
++          }
++          final total = resp.contentLength;
++          int received = 0;
++          final sink = outFile.openWrite();
++          try {
++            await for (final chunk in resp) {
++              sink.add(chunk);
++              received += chunk.length;
++              if (total > 0) {
++                downloadProgress.value = (received / total).clamp(0.0, 1.0);
++                final mb = (received / (1024 * 1024)).toStringAsFixed(1);
++                final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
++                statusText.value = '正在下载 $mb MB / $totalMb MB';
++              } else {
++                final mb = (received / (1024 * 1024)).toStringAsFixed(1);
++                statusText.value = '已下载 $mb MB';
++              }
++            }
++          } finally {
++            await sink.flush();
++            await sink.close();
++            client.close();
++          }
++          downloaded = true;
++          break;
++        } catch (e) {
++          lastErr = e.toString();
++          client.close(force: true);
++        }
++      }
++
++      if (!downloaded || !await outFile.exists()) {
++        statusText.value = '下载失败: ${lastErr ?? "网络异常"}';
++        downloading.value = false;
++        return;
++      }
++
++      if (info.sha256.isNotEmpty) {
++        statusText.value = '正在校验安装包完整性...';
++        final actualHash = await _sha256File(outFile);
++        if (actualHash.toLowerCase() != info.sha256.toLowerCase()) {
++          await outFile.delete().catchError((_) => outFile);
++          statusText.value = 'SHA256 校验失败，请重试';
++          downloading.value = false;
++          return;
++        }
++      }
++
++      statusText.value = '校验通过，正在静默更新并重启...';
++      if (Platform.isWindows) {
++        await Process.start(
++          outFile.path,
++          const ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
++          mode: ProcessStartMode.detached,
++        );
++        await Future.delayed(const Duration(milliseconds: 350));
++        exit(0);
++      } else {
++        statusText.value = '已下载到: ${outFile.path}';
++        downloading.value = false;
++      }
++    } catch (e) {
++      statusText.value = '更新失败: $e';
++      downloading.value = false;
++    }
++  }
++
++  Future<String?> _fetchJsonWithFallback(String rawUrl) async {
++    for (final prefix in _kMirrorPrefixes) {
++      final url = prefix.isEmpty ? rawUrl : '$prefix$rawUrl';
++      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
++      try {
++        final req = await client.getUrl(Uri.parse(url));
++        req.headers.set(HttpHeaders.userAgentHeader, 'RemotoControl/$kRemotoAppVersion');
++        final resp = await req.close().timeout(const Duration(seconds: 8));
++        if (resp.statusCode == 200) {
++          final text = await resp.transform(utf8.decoder).join();
++          if (text.trim().startsWith('{')) {
++            client.close();
++            return text;
++          }
++        }
++      } catch (_) {
++        // Try next candidate mirror.
++      } finally {
++        client.close(force: true);
++      }
++    }
++    return null;
++  }
++}
++
++/// Pure-Dart streaming SHA-256 implementation so no extra pub dependency is required.
++Future<String> _sha256File(File file) async {
++  final hasher = _Sha256();
++  await for (final chunk in file.openRead()) {
++    hasher.add(chunk);
++  }
++  return hasher.digestHex();
++}
++
++class _Sha256 {
++  static const List<int> _k = <int>[
++    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++  ];
++
++  final Uint32List _h = Uint32List.fromList(<int>[
++    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
++    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
++  ]);
++  final Uint8List _buf = Uint8List(64);
++  int _bufLen = 0;
++  int _totalBytes = 0;
++
++  void add(List<int> data) {
++    var offset = 0;
++    _totalBytes += data.length;
++    if (_bufLen > 0) {
++      final take = 64 - _bufLen < data.length ? 64 - _bufLen : data.length;
++      _buf.setRange(_bufLen, _bufLen + take, data, 0);
++      _bufLen += take;
++      offset += take;
++      if (_bufLen == 64) {
++        _processBlock(_buf, 0);
++        _bufLen = 0;
++      }
++    }
++    while (offset + 64 <= data.length) {
++      _processBlock(data, offset);
++      offset += 64;
++    }
++    if (offset < data.length) {
++      final rem = data.length - offset;
++      _buf.setRange(0, rem, data, offset);
++      _bufLen = rem;
++    }
++  }
++
++  String digestHex() {
++    final bitLen = _totalBytes * 8;
++    _buf[_bufLen++] = 0x80;
++    if (_bufLen > 56) {
++      _buf.fillRange(_bufLen, 64, 0);
++      _processBlock(_buf, 0);
++      _bufLen = 0;
++    }
++    _buf.fillRange(_bufLen, 56, 0);
++    final bd = ByteData.sublistView(_buf);
++    bd.setUint32(56, (bitLen ~/ 0x100000000) & 0xffffffff, Endian.big);
++    bd.setUint32(60, bitLen & 0xffffffff, Endian.big);
++    _processBlock(_buf, 0);
++
++    final sb = StringBuffer();
++    for (final v in _h) {
++      sb.write(v.toRadixString(16).padLeft(8, '0'));
++    }
++    return sb.toString();
++  }
++
++  static int _rotr(int x, int n) => ((x >>> n) | (x << (32 - n))) & 0xffffffff;
++
++  void _processBlock(List<int> data, int offset) {
++    final w = Uint32List(64);
++    for (var i = 0; i < 16; i++) {
++      final j = offset + i * 4;
++      w[i] = ((data[j] << 24) | (data[j + 1] << 16) | (data[j + 2] << 8) | data[j + 3]) &
++          0xffffffff;
++    }
++    for (var i = 16; i < 64; i++) {
++      final s0 = _rotr(w[i - 15], 7) ^ _rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
++      final s1 = _rotr(w[i - 2], 17) ^ _rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
++      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
++    }
++
++    var a = _h[0], b = _h[1], c = _h[2], d = _h[3];
++    var e = _h[4], f = _h[5], g = _h[6], h = _h[7];
++
++    for (var i = 0; i < 64; i++) {
++      final s1 = _rotr(e, 6) ^ _rotr(e, 11) ^ _rotr(e, 25);
++      final ch = (e & f) ^ ((~e & 0xffffffff) & g);
++      final temp1 = (h + s1 + ch + _k[i] + w[i]) & 0xffffffff;
++      final s0 = _rotr(a, 2) ^ _rotr(a, 13) ^ _rotr(a, 22);
++      final maj = (a & b) ^ (a & c) ^ (b & c);
++      final temp2 = (s0 + maj) & 0xffffffff;
++
++      h = g;
++      g = f;
++      f = e;
++      e = (d + temp1) & 0xffffffff;
++      d = c;
++      c = b;
++      b = a;
++      a = (temp1 + temp2) & 0xffffffff;
++    }
++
++    _h[0] = (_h[0] + a) & 0xffffffff;
++    _h[1] = (_h[1] + b) & 0xffffffff;
++    _h[2] = (_h[2] + c) & 0xffffffff;
++    _h[3] = (_h[3] + d) & 0xffffffff;
++    _h[4] = (_h[4] + e) & 0xffffffff;
++    _h[5] = (_h[5] + f) & 0xffffffff;
++    _h[6] = (_h[6] + g) & 0xffffffff;
++    _h[7] = (_h[7] + h) & 0xffffffff;
++  }
++}
++
++/// UU-style clean update modal matching the requested design.
++Future<void> showRemotoUpdateDialog(
++  BuildContext context,
++  RemotoReleaseInfo info,
++) async {
++  final ctrl = RemotoUpdaterController.instance;
++  final isDark = Theme.of(context).brightness == Brightness.dark;
++  await showDialog(
++    context: context,
++    barrierDismissible: !ctrl.downloading.value,
++    builder: (ctx) {
++      return Dialog(
++        backgroundColor: Colors.transparent,
++        elevation: 0,
++        child: Container(
++          width: 440,
++          decoration: BoxDecoration(
++            borderRadius: BorderRadius.circular(16),
++            color: isDark ? const Color(0xFF1B1E26) : Colors.white,
++            boxShadow: [
++              BoxShadow(
++                color: Colors.black.withOpacity(0.14),
++                blurRadius: 28,
++                offset: const Offset(0, 12),
++              ),
++            ],
++          ),
++          clipBehavior: Clip.antiAlias,
++          child: Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              // Subtle top gradient header with original rocket emblem
++              Container(
++                width: double.infinity,
++                padding: const EdgeInsets.fromLTRB(28, 28, 28, 18),
++                decoration: BoxDecoration(
++                  gradient: LinearGradient(
++                    begin: Alignment.topLeft,
++                    end: Alignment.bottomRight,
++                    colors: isDark
++                        ? const [Color(0xFF1E293B), Color(0xFF261E38), Color(0xFF1B1E26)]
++                        : const [Color(0xFFEAF3FF), Color(0xFFF3ECFF), Color(0xFFFFFFFF)],
++                  ),
++                ),
++                child: Row(
++                  children: [
++                    Container(
++                      width: 52,
++                      height: 52,
++                      decoration: BoxDecoration(
++                        borderRadius: BorderRadius.circular(14),
++                        gradient: const LinearGradient(
++                          begin: Alignment.topLeft,
++                          end: Alignment.bottomRight,
++                          colors: [Color(0xFF4F93FF), Color(0xFF2B73FF)],
++                        ),
++                        boxShadow: [
++                          BoxShadow(
++                            color: const Color(0xFF2B73FF).withOpacity(0.28),
++                            blurRadius: 12,
++                            offset: const Offset(0, 4),
++                          ),
++                        ],
++                      ),
++                      child: const Icon(
++                        Icons.rocket_launch_rounded,
++                        color: Colors.white,
++                        size: 28,
++                      ),
++                    ),
++                    const SizedBox(width: 16),
++                    Expanded(
++                      child: Column(
++                        crossAxisAlignment: CrossAxisAlignment.start,
++                        children: [
++                          Text(
++                            '有新的版本发布',
++                            style: TextStyle(
++                              fontSize: 19,
++                              fontWeight: FontWeight.w600,
++                              color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
++                            ),
++                          ),
++                          const SizedBox(height: 4),
++                          Text(
++                            '请更新到新版本 ${info.version}（当前 $kRemotoAppVersion）',
++                            style: TextStyle(
++                              fontSize: 13,
++                              color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
++                            ),
++                          ),
++                        ],
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++              // Changelog box
++              Padding(
++                padding: const EdgeInsets.fromLTRB(28, 4, 28, 18),
++                child: Container(
++                  width: double.infinity,
++                  constraints: const BoxConstraints(minHeight: 110, maxHeight: 160),
++                  padding: const EdgeInsets.all(14),
++                  decoration: BoxDecoration(
++                    color: isDark ? const Color(0xFF14161B) : const Color(0xFFF7F8FA),
++                    borderRadius: BorderRadius.circular(10),
++                  ),
++                  child: SingleChildScrollView(
++                    child: Text(
++                      info.notes.isNotEmpty ? info.notes : '- 修复已知问题并优化远程体验',
++                      style: TextStyle(
++                        fontSize: 13,
++                        height: 1.55,
++                        color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4E5969),
++                      ),
++                    ),
++                  ),
++                ),
++              ),
++              // Download progress & status
++              Obx(() {
++                final isDownloading = ctrl.downloading.value;
++                final progress = ctrl.downloadProgress.value;
++                final status = ctrl.statusText.value;
++                if (!isDownloading && status.isEmpty) {
++                  return const SizedBox.shrink();
++                }
++                return Padding(
++                  padding: const EdgeInsets.fromLTRB(28, 0, 28, 14),
++                  child: Column(
++                    crossAxisAlignment: CrossAxisAlignment.start,
++                    children: [
++                      if (isDownloading)
++                        ClipRRect(
++                          borderRadius: BorderRadius.circular(4),
++                          child: LinearProgressIndicator(
++                            value: progress > 0 ? progress : null,
++                            minHeight: 6,
++                            backgroundColor: isDark
++                                ? const Color(0xFF2C313C)
++                                : const Color(0xFFE5EAF0),
++                            valueColor: const AlwaysStoppedAnimation(Color(0xFF2B73FF)),
++                          ),
++                        ),
++                      if (status.isNotEmpty) ...[
++                        const SizedBox(height: 6),
++                        Text(
++                          status,
++                          style: TextStyle(
++                            fontSize: 12,
++                            color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
++                          ),
++                        ),
++                      ],
++                    ],
++                  ),
++                );
++              }),
++              // Action buttons
++              Padding(
++                padding: const EdgeInsets.fromLTRB(28, 0, 28, 24),
++                child: Obx(() {
++                  final isDownloading = ctrl.downloading.value;
++                  return Row(
++                    children: [
++                      Expanded(
++                        child: SizedBox(
++                          height: 40,
++                          child: ElevatedButton(
++                            onPressed: isDownloading
++                                ? null
++                                : () => ctrl.downloadAndInstall(info),
++                            style: ElevatedButton.styleFrom(
++                              backgroundColor: const Color(0xFF2B73FF),
++                              foregroundColor: Colors.white,
++                              elevation: 0,
++                              shape: RoundedRectangleBorder(
++                                borderRadius: BorderRadius.circular(8),
++                              ),
++                            ),
++                            child: Text(
++                              isDownloading ? '正在更新...' : '下载并重启更新',
++                              style: const TextStyle(
++                                fontSize: 14,
++                                fontWeight: FontWeight.w500,
++                              ),
++                            ),
++                          ),
++                        ),
++                      ),
++                      const SizedBox(width: 14),
++                      Expanded(
++                        child: SizedBox(
++                          height: 40,
++                          child: TextButton(
++                            onPressed: isDownloading
++                                ? null
++                                : () => Navigator.of(ctx).pop(),
++                            style: TextButton.styleFrom(
++                              backgroundColor: isDark
++                                  ? const Color(0xFF232834)
++                                  : const Color(0xFFEBF3FF),
++                              foregroundColor: const Color(0xFF2B73FF),
++                              shape: RoundedRectangleBorder(
++                                borderRadius: BorderRadius.circular(8),
++                              ),
++                            ),
++                            child: const Text(
++                              '稍后再说',
++                              style: TextStyle(
++                                fontSize: 14,
++                                fontWeight: FontWeight.w500,
++                              ),
++                            ),
++                          ),
++                        ),
++                      ),
++                    ],
++                  );
++                }),
++              ),
++            ],
++          ),
++        ),
++      );
++    },
++  );
++}
+diff --git a/flutter/windows/CMakeLists.txt b/flutter/windows/CMakeLists.txt
+index 926941b..e5670fb 100644
+--- a/flutter/windows/CMakeLists.txt
++++ b/flutter/windows/CMakeLists.txt
+@@ -4,7 +4,7 @@ project(rustdesk LANGUAGES CXX)
+ 
+ # The name of the executable created for the application. Change this to change
+ # the on-disk name of your application.
+-set(BINARY_NAME "rustdesk")
++set(BINARY_NAME "RemotoControl")
+ 
+ # Explicitly opt into modern CMake behaviors to avoid warnings with recent
+ # versions of CMake.
 diff --git a/src/client.rs b/src/client.rs
-index f66099d..6ebf5d4 100644
+index f66099d..84650f3 100644
 --- a/src/client.rs
 +++ b/src/client.rs
 @@ -111,7 +111,7 @@ pub const MILLI1: Duration = Duration::from_millis(1);
@@ -616,18 +3994,34 @@ index f66099d..6ebf5d4 100644
          let mut conn = connect_tcp(
              ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
              CONNECT_TIMEOUT,
-@@ -3400,10 +3412,7 @@ impl LoginConfigHandler {
+@@ -3398,15 +3410,18 @@ impl LoginConfigHandler {
+                 quality
+             };
              msg.custom_image_quality = quality << 8;
-             #[cfg(feature = "flutter")]
-             if let Some(custom_fps) = self.options.get("custom-fps") {
+-            #[cfg(feature = "flutter")]
+-            if let Some(custom_fps) = self.options.get("custom-fps") {
 -                let mut custom_fps = custom_fps.parse().unwrap_or(30);
 -                if !allow_more && custom_fps > 30 {
 -                    custom_fps = 30;
 -                }
-+                let custom_fps = custom_fps.parse().unwrap_or(60).clamp(5, 120);
-                 msg.custom_fps = custom_fps;
-                 *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
-             }
+-                msg.custom_fps = custom_fps;
+-                *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+-            }
++        }
++        #[cfg(feature = "flutter")]
++        {
++            let fps_str = self
++                .options
++                .get("custom-fps")
++                .cloned()
++                .filter(|s| !s.is_empty())
++                .unwrap_or_else(|| Config::get_option("custom-fps"));
++            let custom_fps = fps_str.parse::<i32>().unwrap_or(60).clamp(5, 120);
++            msg.custom_fps = custom_fps;
++            *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+         }
+         let view_only = self.get_toggle_option("view-only");
+         if view_only {
 diff --git a/src/kcp_stream.rs b/src/kcp_stream.rs
 index b8f1017..7c858a2 100644
 --- a/src/kcp_stream.rs
@@ -842,7 +4236,7 @@ index a25c9cb..24b3534 100644
          licence_key,
          uuid,
 diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
-index 96ffa63..b7777d9 100644
+index 96ffa63..01e9986 100644
 --- a/src/server/video_qos.rs
 +++ b/src/server/video_qos.rs
 @@ -48,11 +48,11 @@ delay:
@@ -860,6 +4254,84 @@ index 96ffa63..b7777d9 100644
  
  // Bitrate ratio constants for different quality levels
  const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
+@@ -466,21 +466,24 @@ impl VideoQoS {
+         // bitrate-targeted encoders keep the bitrate, so the bitrate has to come down first.
+         let bitrate_first = self.can_reduce_bitrate();
+ 
+-        // For bad network, small fps means quick reaction and high quality
+-        let (min_fps, normal_fps) = if target_ratio >= BR_BEST {
+-            (8, 16)
+-        } else if target_ratio >= BR_BALANCED {
+-            (10, 20)
+-        } else {
+-            (12, 24)
+-        };
+-
+-        // Calculate minimum acceptable delay-fps product
+-        let dividend_ms = DELAY_THRESHOLD_150MS * min_fps;
+-
++        // For bad network, small fps means quick reaction and high quality;
++        // scale thresholds to the viewer's requested FPS cap (60/120) so streams
++        // prioritize lowering bitrate before FPS and recover smoothly to full cap.
+         let mut adjust_ratio = false;
+         let mut reduce_bitrate = false;
+         if let Some(user) = self.users.get_mut(&id) {
++            let user_cap = user.fps_cap();
++            let normal_fps = user_cap;
++            let min_fps = if target_ratio >= BR_BEST {
++                (user_cap * 2 / 3).max(MIN_AUTO_FPS)
++            } else if target_ratio >= BR_BALANCED {
++                (user_cap * 3 / 4).max(MIN_AUTO_FPS)
++            } else {
++                (user_cap * 4 / 5).max(MIN_AUTO_FPS)
++            }
++            .min(user_cap);
++            let dividend_ms = DELAY_THRESHOLD_150MS * min_fps;
++
+             let delay = delay.max(10);
+             // The reply closes the outstanding probe, braked or not.
+             user.delay.stall_ticks = 0;
+@@ -495,27 +498,22 @@ impl VideoQoS {
+             // Each viewer adapts from its own target, starts at INIT_FPS and is capped
+             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
+             // neither that minimum nor another viewer's limit feeds back into it.
+-            let user_cap = user.fps_cap();
+             let current_fps = user.delay.fps.unwrap_or(INIT_FPS.min(user_cap));
+             let mut fps = current_fps;
+ 
+             // Adaptive FPS adjustment based on network delay:
+             if avg_delay < 50 {
+                 user.delay.quick_increase_fps_count += 1;
+-                let mut step = if fps < normal_fps { 1 } else { 0 };
++                let mut step = if fps < normal_fps { 5 } else { 0 };
+                 if user.delay.quick_increase_fps_count >= 3 {
+                     // After 3 consecutive good samples, increase more aggressively
+                     user.delay.quick_increase_fps_count = 0;
+-                    step = 5;
++                    step = 10;
+                 }
+                 fps = min_fps.max(fps + step);
+             } else if avg_delay < 100 {
+-                let step = if avg_delay < old_avg_delay {
+-                    if fps < normal_fps {
+-                        1
+-                    } else {
+-                        0
+-                    }
++                let step = if avg_delay <= old_avg_delay && fps < normal_fps {
++                    3
+                 } else {
+                     0
+                 };
+@@ -544,7 +542,7 @@ impl VideoQoS {
+             if user.delay.increase_fps_count >= 3 {
+                 // After 3 stable samples, try increasing FPS
+                 user.delay.increase_fps_count = 0;
+-                fps += 1;
++                fps += 2;
+             }
+ 
+             // Reset quick increase counter if network condition worsens
 diff --git a/src/server/video_service.rs b/src/server/video_service.rs
 index a13aebb..e084bc0 100644
 --- a/src/server/video_service.rs
@@ -883,3 +4355,32 @@ index a13aebb..e084bc0 100644
              // break if all connections have received current frame
              if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
                  break;
+diff --git a/src/ui_interface.rs b/src/ui_interface.rs
+index 4f3a5ef..46ec16d 100644
+--- a/src/ui_interface.rs
++++ b/src/ui_interface.rs
+@@ -99,8 +99,7 @@ pub fn get_id() -> String {
+ 
+ #[inline]
+ pub fn goto_install() {
+-    allow_err!(crate::run_me(vec!["--install"]));
+-    std::process::exit(0);
++    // Disabled: RemotoControl uses its own single installer & in-app hot updater.
+ }
+ 
+ #[inline]
+@@ -611,13 +610,7 @@ pub fn set_share_rdp(_enable: bool) {
+ 
+ #[inline]
+ pub fn is_installed_lower_version() -> bool {
+-    #[cfg(not(windows))]
+-    return false;
+-    #[cfg(windows)]
+-    {
+-        let b = crate::platform::windows::get_reg("BuildDate");
+-        return crate::BUILD_DATE.cmp(&b).is_gt();
+-    }
++    false
+ }
+ 
+ #[inline]

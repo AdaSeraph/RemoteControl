@@ -1,7 +1,16 @@
 diff --git a/src/config.rs b/src/config.rs
-index 3a84920..3f6da85 100644
+index 3a84920..6e9a08e 100644
 --- a/src/config.rs
 +++ b/src/config.rs
+@@ -68,7 +68,7 @@ lazy_static::lazy_static! {
+     static ref ONLINE: Mutex<HashMap<String, i64>> = Default::default();
+     pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
+     pub static ref EXE_RENDEZVOUS_SERVER: RwLock<String> = Default::default();
+-    pub static ref APP_NAME: RwLock<String> = RwLock::new("RustDesk".to_owned());
++    pub static ref APP_NAME: RwLock<String> = RwLock::new("RemotoControl".to_owned());
+     static ref KEY_PAIR: Mutex<Option<KeyPair>> = Default::default();
+     static ref USER_DEFAULT_CONFIG: RwLock<(UserDefaultConfig, Instant)> = RwLock::new((UserDefaultConfig::load(), Instant::now()));
+     pub static ref NEW_STORED_PEER_CONFIG: Mutex<HashSet<String>> = Default::default();
 @@ -2537,7 +2537,7 @@ impl UserDefaultConfig {
                  self.get_string(key, "auto", vec!["vp8", "vp9", "av1", "h264", "h265"])
              }
@@ -11,6 +20,17 @@ index 3a84920..3f6da85 100644
              keys::OPTION_ENABLE_FILE_COPY_PASTE => self.get_string(key, "Y", vec!["", "N"]),
              keys::OPTION_EDGE_SCROLL_EDGE_THICKNESS => self.get_num_string(key, 100, 20, 150),
              keys::OPTION_TRACKPAD_SPEED => self.get_num_string(key, 100, 10, 1000),
+@@ -2965,7 +2965,9 @@ pub fn is_disable_account() -> bool {
+ 
+ #[inline]
+ pub fn is_disable_installation() -> bool {
+-    is_some_hard_opton("disable-installation")
++    // RemotoControl uses a single Inno Setup installer + in-app silent updater.
++    // Never show RustDesk's built-in installer or "Click to upgrade" banner.
++    true
+ }
+ 
+ // This function must be kept the same as the one in flutter and sciter code.
 diff --git a/src/lib.rs b/src/lib.rs
 index 5039545..0ed462f 100644
 --- a/src/lib.rs
