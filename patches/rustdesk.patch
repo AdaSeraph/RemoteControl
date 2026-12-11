@@ -716,10 +716,10 @@ index 6440e55..cec71bb 100644
    }
 diff --git a/flutter/lib/desktop/pages/remoto_uu_shell.dart b/flutter/lib/desktop/pages/remoto_uu_shell.dart
 new file mode 100644
-index 0000000..207f3e6
+index 0000000..8d86f39
 --- /dev/null
 +++ b/flutter/lib/desktop/pages/remoto_uu_shell.dart
-@@ -0,0 +1,2832 @@
+@@ -0,0 +1,2926 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:math' as math;
@@ -881,7 +881,16 @@ index 0000000..207f3e6
 +
 +  Future<void> _syncMaximizedState() async {
 +    try {
++      await windowManager.setMinimumSize(const Size(820, 560));
 +      final m = await windowManager.isMaximized();
++      if (!m) {
++        final sz = await windowManager.getSize();
++        if (sz.width < 940 || sz.height < 640) {
++          await windowManager.setSize(
++            Size(sz.width < 960 ? 960 : sz.width, sz.height < 660 ? 660 : sz.height),
++          );
++        }
++      }
 +      if (mounted) setState(() => _isMaximized = m);
 +    } catch (_) {}
 +  }
@@ -1286,7 +1295,7 @@ index 0000000..207f3e6
 +              children: [
 +                // Left Sidebar
 +                Container(
-+                  width: 224,
++                  width: 204,
 +                  decoration: BoxDecoration(
 +                    color: sidebarBg,
 +                    border: Border(right: BorderSide(color: dividerColor, width: 1)),
@@ -1922,13 +1931,14 @@ index 0000000..207f3e6
 +    }).toList();
 +
 +    return Padding(
-+      padding: const EdgeInsets.fromLTRB(36, 26, 36, 24),
++      padding: const EdgeInsets.fromLTRB(28, 24, 28, 24),
 +      child: Column(
 +        crossAxisAlignment: CrossAxisAlignment.start,
 +        children: [
-+          Row(
-+            children: [
-+              Column(
++          LayoutBuilder(
++            builder: (ctx, box) {
++              final isNarrow = box.maxWidth < 580;
++              final titleBlock = Column(
 +                crossAxisAlignment: CrossAxisAlignment.start,
 +                children: [
 +                  Text(
@@ -1948,10 +1958,9 @@ index 0000000..207f3e6
 +                    ),
 +                  ),
 +                ],
-+              ),
-+              const Spacer(),
-+              SizedBox(
-+                width: 200,
++              );
++              final searchBox = SizedBox(
++                width: isNarrow ? double.infinity : 185,
 +                height: 36,
 +                child: TextField(
 +                  controller: _allSearchCtrl,
@@ -1963,9 +1972,8 @@ index 0000000..207f3e6
 +                    contentPadding: EdgeInsets.symmetric(vertical: 0, horizontal: 10),
 +                  ),
 +                ),
-+              ),
-+              const SizedBox(width: 12),
-+              SizedBox(
++              );
++              final addBtn = SizedBox(
 +                height: 36,
 +                child: ElevatedButton.icon(
 +                  onPressed: () => _showTrustDeviceDialog(),
@@ -1975,11 +1983,37 @@ index 0000000..207f3e6
 +                    backgroundColor: const Color(0xFF2B73FF),
 +                    foregroundColor: Colors.white,
 +                    elevation: 0,
++                    padding: const EdgeInsets.symmetric(horizontal: 14),
 +                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
 +                  ),
 +                ),
-+              ),
-+            ],
++              );
++              if (isNarrow) {
++                return Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Row(
++                      children: [
++                        Expanded(child: titleBlock),
++                        const SizedBox(width: 10),
++                        addBtn,
++                      ],
++                    ),
++                    const SizedBox(height: 12),
++                    searchBox,
++                  ],
++                );
++              }
++              return Row(
++                children: [
++                  Expanded(child: titleBlock),
++                  const SizedBox(width: 12),
++                  searchBox,
++                  const SizedBox(width: 10),
++                  addBtn,
++                ],
++              );
++            },
 +          ),
 +          const SizedBox(height: 20),
 +          Expanded(
@@ -2146,7 +2180,7 @@ index 0000000..207f3e6
 +        final isPermanentOnly = method == kUsePermanentPassword;
 +
 +        return SingleChildScrollView(
-+          padding: const EdgeInsets.fromLTRB(36, 26, 36, 28),
++          padding: const EdgeInsets.fromLTRB(28, 24, 28, 28),
 +          child: Column(
 +            crossAxisAlignment: CrossAxisAlignment.start,
 +            children: [
@@ -2208,170 +2242,211 @@ index 0000000..207f3e6
 +                    Divider(height: 1, color: dividerColor),
 +                    Padding(
 +                      padding: const EdgeInsets.fromLTRB(22, 20, 20, 22),
-+                      child: Row(
-+                        crossAxisAlignment: CrossAxisAlignment.start,
-+                        children: [
-+                          // Left: 本设备ID
-+                          Expanded(
-+                            flex: 5,
-+                            child: Column(
-+                              crossAxisAlignment: CrossAxisAlignment.start,
-+                              children: [
-+                                Text('本设备ID',
-+                                    style: TextStyle(fontSize: 12.5, color: subColor)),
-+                                const SizedBox(height: 10),
-+                                InkWell(
-+                                  onTap: () {
-+                                    final clean = rawId.replaceAll(' ', '');
-+                                    if (clean.isNotEmpty) {
-+                                      Clipboard.setData(ClipboardData(text: clean));
-+                                      _toast('已复制设备 ID');
-+                                    }
-+                                  },
-+                                  borderRadius: BorderRadius.circular(6),
++                      child: LayoutBuilder(
++                        builder: (ctx, box) {
++                          final isCompact = box.maxWidth < 580;
++
++                          final idSection = Column(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            children: [
++                              Text('本设备ID',
++                                  style: TextStyle(fontSize: 12.5, color: subColor)),
++                              const SizedBox(height: 10),
++                              InkWell(
++                                onTap: () {
++                                  final clean = rawId.replaceAll(' ', '');
++                                  if (clean.isNotEmpty) {
++                                    Clipboard.setData(ClipboardData(text: clean));
++                                    _toast('已复制设备 ID');
++                                  }
++                                },
++                                borderRadius: BorderRadius.circular(6),
++                                child: FittedBox(
++                                  fit: BoxFit.scaleDown,
++                                  alignment: Alignment.centerLeft,
 +                                  child: Text(
 +                                    _allowRemoteAssist ? _formatId(rawId) : '--- --- ---',
++                                    maxLines: 1,
++                                    softWrap: false,
 +                                    style: TextStyle(
-+                                      fontSize: 24,
++                                      fontSize: 23,
 +                                      fontWeight: FontWeight.w700,
-+                                      letterSpacing: 1.0,
++                                      letterSpacing: 0.8,
 +                                      color: titleColor,
 +                                    ),
 +                                  ),
 +                                ),
-+                              ],
-+                            ),
-+                          ),
-+                          // Right: 验证方式下拉 + 验证码 + 按钮
-+                          Expanded(
-+                            flex: 8,
-+                            child: Column(
-+                              crossAxisAlignment: CrossAxisAlignment.start,
-+                              children: [
-+                                Row(
-+                                  children: [
-+                                    Text('验证方式：',
-+                                        style: TextStyle(fontSize: 12.5, color: subColor)),
-+                                    _buildVerificationDropdown(
-+                                      method: method,
-+                                      isDark: isDark,
-+                                      dividerColor: dividerColor,
-+                                      onSelected: (v) async {
-+                                        await serverModel.setVerificationMethod(v);
-+                                        if (v != kUseTemporaryPassword && mounted) {
-+                                          _toast('已切换为${_verificationLabel(v)}');
-+                                        }
++                              ),
++                            ],
++                          );
++
++                          final pwdSection = Column(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            children: [
++                              Wrap(
++                                crossAxisAlignment: WrapCrossAlignment.center,
++                                spacing: 4,
++                                runSpacing: 6,
++                                children: [
++                                  Text('验证方式：',
++                                      style: TextStyle(fontSize: 12.5, color: subColor)),
++                                  _buildVerificationDropdown(
++                                    method: method,
++                                    isDark: isDark,
++                                    dividerColor: dividerColor,
++                                    onSelected: (v) async {
++                                      await serverModel.setVerificationMethod(v);
++                                      if (v != kUseTemporaryPassword && mounted) {
++                                        _toast('已切换为${_verificationLabel(v)}');
++                                      }
++                                    },
++                                  ),
++                                ],
++                              ),
++                              const SizedBox(height: 8),
++                              Wrap(
++                                crossAxisAlignment: WrapCrossAlignment.center,
++                                spacing: 4,
++                                runSpacing: 8,
++                                children: [
++                                  ConstrainedBox(
++                                    constraints: const BoxConstraints(minWidth: 112),
++                                    child: Text(
++                                      !_allowRemoteAssist
++                                          ? '--------'
++                                          : (isPermanentOnly
++                                              ? '已启用永久密码'
++                                              : (_showPassword
++                                                  ? (rawPwd.isEmpty ? '--------' : rawPwd)
++                                                  : '••••••••')),
++                                      maxLines: 1,
++                                      softWrap: false,
++                                      style: TextStyle(
++                                        fontSize: isPermanentOnly ? 15.5 : 21,
++                                        fontWeight: FontWeight.w700,
++                                        letterSpacing:
++                                            (!isPermanentOnly && !_showPassword) ? 2.0 : 0.6,
++                                        color: titleColor,
++                                      ),
++                                    ),
++                                  ),
++                                  if (!isPermanentOnly)
++                                    IconButton(
++                                      tooltip: _showPassword ? '隐藏验证码' : '显示验证码',
++                                      constraints: const BoxConstraints(
++                                          minWidth: 32, minHeight: 32),
++                                      padding: EdgeInsets.zero,
++                                      icon: Icon(
++                                        _showPassword
++                                            ? Icons.visibility_off_outlined
++                                            : Icons.visibility_outlined,
++                                        size: 19,
++                                        color: subColor,
++                                      ),
++                                      splashRadius: 16,
++                                      onPressed: () => setState(
++                                          () => _showPassword = !_showPassword),
++                                    ),
++                                  if (!isPermanentOnly)
++                                    IconButton(
++                                      tooltip: '刷新临时验证码',
++                                      constraints: const BoxConstraints(
++                                          minWidth: 32, minHeight: 32),
++                                      padding: EdgeInsets.zero,
++                                      icon: Icon(Icons.refresh_rounded,
++                                          size: 19, color: subColor),
++                                      splashRadius: 16,
++                                      onPressed: () {
++                                        bind.mainUpdateTemporaryPassword();
++                                        _toast('已刷新临时验证码');
 +                                      },
 +                                    ),
-+                                  ],
-+                                ),
-+                                const SizedBox(height: 8),
-+                                Row(
-+                                  children: [
-+                                    Expanded(
-+                                      child: Text(
-+                                        !_allowRemoteAssist
-+                                            ? '--------'
-+                                            : (isPermanentOnly
-+                                                ? '已启用永久密码'
-+                                                : (_showPassword
-+                                                    ? (rawPwd.isEmpty ? '--------' : rawPwd)
-+                                                    : '••••••••')),
-+                                        style: TextStyle(
-+                                          fontSize: isPermanentOnly ? 16 : 22,
-+                                          fontWeight: FontWeight.w700,
-+                                          letterSpacing:
-+                                              (!isPermanentOnly && !_showPassword) ? 2.5 : 0.8,
-+                                          color: titleColor,
-+                                        ),
-+                                        overflow: TextOverflow.ellipsis,
++                                  IconButton(
++                                    tooltip: '设置永久/自定义密码',
++                                    constraints: const BoxConstraints(
++                                        minWidth: 32, minHeight: 32),
++                                    padding: EdgeInsets.zero,
++                                    icon: Icon(Icons.vpn_key_outlined,
++                                        size: 19, color: subColor),
++                                    splashRadius: 16,
++                                    onPressed: _showSetPermanentPasswordDialog,
++                                  ),
++                                  const SizedBox(width: 4),
++                                  SizedBox(
++                                    height: 34,
++                                    child: OutlinedButton(
++                                      onPressed: () {
++                                        final cleanId = rawId.replaceAll(' ', '');
++                                        if (cleanId.isEmpty) return;
++                                        final text = isPermanentOnly
++                                            ? 'RemotoControl 设备ID: $cleanId（请使用自定义永久密码连接）'
++                                            : 'RemotoControl 设备ID: $cleanId\n临时验证码: $rawPwd';
++                                        Clipboard.setData(ClipboardData(text: text));
++                                        _toast('已复制设备 ID 和验证码');
++                                      },
++                                      style: OutlinedButton.styleFrom(
++                                        foregroundColor: titleColor,
++                                        side: BorderSide(color: dividerColor),
++                                        shape: RoundedRectangleBorder(
++                                            borderRadius: BorderRadius.circular(8)),
++                                        padding:
++                                            const EdgeInsets.symmetric(horizontal: 14),
++                                      ),
++                                      child: const Text('复制并分享',
++                                          style: TextStyle(fontSize: 13)),
++                                    ),
++                                  ),
++                                ],
++                              ),
++                              const SizedBox(height: 6),
++                              Wrap(
++                                spacing: 14,
++                                runSpacing: 4,
++                                children: [
++                                  Text(
++                                    isPermanentOnly
++                                        ? '使用固定密码随时连接'
++                                        : '每次远控结束刷新',
++                                    style: TextStyle(fontSize: 11.5, color: subColor),
++                                  ),
++                                  InkWell(
++                                    onTap: _showSetPermanentPasswordDialog,
++                                    child: const Text(
++                                      '设置永久密码',
++                                      style: TextStyle(
++                                        fontSize: 11.5,
++                                        color: Color(0xFF2B73FF),
++                                        fontWeight: FontWeight.w500,
 +                                      ),
 +                                    ),
-+                                    if (!isPermanentOnly)
-+                                      IconButton(
-+                                        tooltip: _showPassword ? '隐藏验证码' : '显示验证码',
-+                                        icon: Icon(
-+                                          _showPassword
-+                                              ? Icons.visibility_off_outlined
-+                                              : Icons.visibility_outlined,
-+                                          size: 19,
-+                                          color: subColor,
-+                                        ),
-+                                        splashRadius: 18,
-+                                        onPressed: () => setState(
-+                                            () => _showPassword = !_showPassword),
-+                                      ),
-+                                    if (!isPermanentOnly)
-+                                      IconButton(
-+                                        tooltip: '刷新临时验证码',
-+                                        icon: Icon(Icons.refresh_rounded,
-+                                            size: 19, color: subColor),
-+                                        splashRadius: 18,
-+                                        onPressed: () {
-+                                          bind.mainUpdateTemporaryPassword();
-+                                          _toast('已刷新临时验证码');
-+                                        },
-+                                      ),
-+                                    IconButton(
-+                                      tooltip: '设置永久/自定义密码',
-+                                      icon: Icon(Icons.vpn_key_outlined,
-+                                          size: 19, color: subColor),
-+                                      splashRadius: 18,
-+                                      onPressed: _showSetPermanentPasswordDialog,
-+                                    ),
-+                                    const SizedBox(width: 6),
-+                                    SizedBox(
-+                                      height: 36,
-+                                      child: OutlinedButton(
-+                                        onPressed: () {
-+                                          final cleanId = rawId.replaceAll(' ', '');
-+                                          if (cleanId.isEmpty) return;
-+                                          final text = isPermanentOnly
-+                                              ? 'RemotoControl 设备ID: $cleanId（请使用自定义永久密码连接）'
-+                                              : 'RemotoControl 设备ID: $cleanId\n临时验证码: $rawPwd';
-+                                          Clipboard.setData(ClipboardData(text: text));
-+                                          _toast('已复制设备 ID 和验证码');
-+                                        },
-+                                        style: OutlinedButton.styleFrom(
-+                                          foregroundColor: titleColor,
-+                                          side: BorderSide(color: dividerColor),
-+                                          shape: RoundedRectangleBorder(
-+                                              borderRadius: BorderRadius.circular(8)),
-+                                          padding: const EdgeInsets.symmetric(horizontal: 14),
-+                                        ),
-+                                        child: const Text('复制并分享',
-+                                            style: TextStyle(fontSize: 13)),
-+                                      ),
-+                                    ),
-+                                  ],
-+                                ),
-+                                const SizedBox(height: 4),
-+                                Row(
-+                                  children: [
-+                                    Text(
-+                                      isPermanentOnly
-+                                          ? '使用固定密码随时连接'
-+                                          : '每次远控结束刷新',
-+                                      style: TextStyle(fontSize: 11.5, color: subColor),
-+                                    ),
-+                                    const SizedBox(width: 14),
-+                                    InkWell(
-+                                      onTap: _showSetPermanentPasswordDialog,
-+                                      child: const Text(
-+                                        '设置永久密码',
-+                                        style: TextStyle(
-+                                          fontSize: 11.5,
-+                                          color: Color(0xFF2B73FF),
-+                                          fontWeight: FontWeight.w500,
-+                                        ),
-+                                      ),
-+                                    ),
-+                                  ],
-+                                ),
++                                  ),
++                                ],
++                              ),
++                            ],
++                          );
++
++                          if (isCompact) {
++                            return Column(
++                              crossAxisAlignment: CrossAxisAlignment.start,
++                              children: [
++                                idSection,
++                                const SizedBox(height: 16),
++                                Divider(height: 1, color: dividerColor),
++                                const SizedBox(height: 14),
++                                pwdSection,
 +                              ],
-+                            ),
-+                          ),
-+                        ],
++                            );
++                          }
++
++                          return Row(
++                            crossAxisAlignment: CrossAxisAlignment.start,
++                            children: [
++                              Expanded(flex: 4, child: idSection),
++                              const SizedBox(width: 18),
++                              Expanded(flex: 7, child: pwdSection),
++                            ],
++                          );
++                        },
 +                      ),
 +                    ),
 +                  ],
@@ -3340,35 +3415,54 @@ index 0000000..207f3e6
 +        borderRadius: BorderRadius.circular(12),
 +        border: Border.all(color: dividerColor),
 +      ),
-+      child: Row(
-+        children: [
-+          Icon(icon,
-+              size: 22,
-+              color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF333B48)),
-+          const SizedBox(width: 16),
-+          Expanded(
-+            child: Column(
++      child: LayoutBuilder(
++        builder: (ctx, box) {
++          final info = Row(
++            children: [
++              Icon(icon,
++                  size: 22,
++                  color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF333B48)),
++              const SizedBox(width: 14),
++              Expanded(
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Text(
++                      title,
++                      style: TextStyle(
++                        fontSize: 14.5,
++                        fontWeight: FontWeight.w500,
++                        color: titleColor,
++                      ),
++                    ),
++                    const SizedBox(height: 3),
++                    Text(
++                      subtitle,
++                      style: TextStyle(fontSize: 12, color: subColor),
++                    ),
++                  ],
++                ),
++              ),
++            ],
++          );
++          if (box.maxWidth < 500) {
++            return Column(
 +              crossAxisAlignment: CrossAxisAlignment.start,
 +              children: [
-+                Text(
-+                  title,
-+                  style: TextStyle(
-+                    fontSize: 14.5,
-+                    fontWeight: FontWeight.w500,
-+                    color: titleColor,
-+                  ),
-+                ),
-+                const SizedBox(height: 3),
-+                Text(
-+                  subtitle,
-+                  style: TextStyle(fontSize: 12, color: subColor),
-+                ),
++                info,
++                const SizedBox(height: 12),
++                Align(alignment: Alignment.centerRight, child: trailing),
 +              ],
-+            ),
-+          ),
-+          const SizedBox(width: 16),
-+          trailing,
-+        ],
++            );
++          }
++          return Row(
++            children: [
++              Expanded(child: info),
++              const SizedBox(width: 14),
++              trailing,
++            ],
++          );
++        },
 +      ),
 +    );
 +  }
