@@ -1161,7 +1161,7 @@ index eeb51b6..545135b 100644
  
    Widget buildSidePage() {
 diff --git a/flutter/lib/desktop/widgets/remote_toolbar.dart b/flutter/lib/desktop/widgets/remote_toolbar.dart
-index 725be58..2d4233e 100644
+index 725be58..3eb64e8 100644
 --- a/flutter/lib/desktop/widgets/remote_toolbar.dart
 +++ b/flutter/lib/desktop/widgets/remote_toolbar.dart
 @@ -17,6 +17,7 @@ import 'package:debounce_throttle/debounce_throttle.dart';
@@ -1210,62 +1210,7 @@ index 725be58..2d4233e 100644
      if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
          'Y') {
        toolbarItems.add(_DisplayMenu(
-@@ -1062,6 +1094,54 @@ class _MainMonitorSwitchButton extends StatelessWidget {
-   }
- }
- 
-+class _RemotoQuickFeatureButton extends StatefulWidget {
-+  final IconData icon;
-+  final String tooltipZh;
-+  final String tooltipEn;
-+  final ValueChanged<bool> onToggle;
-+
-+  const _RemotoQuickFeatureButton({
-+    required this.icon,
-+    required this.tooltipZh,
-+    required this.tooltipEn,
-+    required this.onToggle,
-+  });
-+
-+  @override
-+  State<_RemotoQuickFeatureButton> createState() =>
-+      _RemotoQuickFeatureButtonState();
-+}
-+
-+class _RemotoQuickFeatureButtonState extends State<_RemotoQuickFeatureButton> {
-+  bool _active = false;
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    return Tooltip(
-+      message: rt(widget.tooltipZh, widget.tooltipEn),
-+      child: InkWell(
-+        borderRadius: BorderRadius.circular(4),
-+        onTap: () {
-+          setState(() => _active = !_active);
-+          widget.onToggle(_active);
-+        },
-+        child: Container(
-+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-+          decoration: BoxDecoration(
-+            color: _active ? _ToolbarTheme.blueColor.withOpacity(0.18) : null,
-+            borderRadius: BorderRadius.circular(4),
-+          ),
-+          child: Icon(
-+            widget.icon,
-+            size: 18,
-+            color: _active ? _ToolbarTheme.blueColor : null,
-+          ),
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
- class _MonitorMenu extends StatelessWidget {
-   final String id;
-   final FFI ffi;
-@@ -1768,6 +1848,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+@@ -1768,6 +1800,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
          viewStyle(customPercent: _customPercent),
          scrollStyle(state, colorScheme),
          imageQuality(),
@@ -1273,7 +1218,7 @@ index 725be58..2d4233e 100644
          codec(),
          if (ffi.connType == ConnType.defaultConn)
            _ResolutionsMenu(
-@@ -1990,6 +2071,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+@@ -1990,6 +2023,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
          });
    }
  
@@ -1320,7 +1265,7 @@ index 725be58..2d4233e 100644
    codec() {
      return futureBuilder(
          future: toolbarCodec(context, id, ffi),
-@@ -3825,3 +3946,51 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
+@@ -3825,3 +3898,51 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
      });
    }
  }
