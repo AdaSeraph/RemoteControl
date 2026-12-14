@@ -3,10 +3,12 @@ name = "udp-relay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Pure-UDP relay replacing RustDesk hbbr: pairs two peers by uuid and forwards datagrams without retransmission"
+description = "Hardened Pure-UDP relay replacing RustDesk hbbr: HMAC-SHA256 auth, bidirectional GC, bounded pending table, 16MB UDP buffers"
 
 [dependencies]
 tokio = { workspace = true }
+socket2 = { workspace = true }
+sha2 = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }

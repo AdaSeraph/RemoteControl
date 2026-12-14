@@ -6,10 +6,13 @@ on:
       - main
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version:
-        description: "Optional custom version (e.g. 3.0.0). Leave empty for automatic version."
+        description: "Optional custom version (e.g. 3.2.0). Leave empty for automatic version."
         required: false
         default: ""
 
@@ -25,7 +28,7 @@ env:
 
 jobs:
   build-udp-relay:
-    name: Build udp-relay (Linux x64 & Windows x64)
+    name: Test & Build udp-relay (Linux x64)
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -38,6 +41,9 @@ jobs:
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+
+      - name: Run udp-relay unit tests
+        run: cargo test --workspace
 
       - name: Build udp-relay (Linux x64 static)
         run: |
@@ -53,7 +59,7 @@ jobs:
           path: relay-out/udp-relay-linux-x64
 
   build-and-release:
-    name: Build RustDesk Windows x64 & Publish Release
+    name: Build RemotoControl Windows x64 & Publish Release
     needs: [build-udp-relay]
     runs-on: windows-2022
     steps:
@@ -81,29 +87,32 @@ jobs:
           "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           C:\flutter\bin\flutter.bat --version
 
-      - name: Compute version number
+      - name: Compute version number & release mode
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $isRelease = ("${{ github.ref_type }}" -eq "tag") -or ("${{ github.event_name }}" -eq "workflow_dispatch")
           $customVersion = "${{ github.event.inputs.version }}".Trim().TrimStart("v", "V")
           if ($customVersion) {
             $appVersion = $customVersion
           } elseif ("${{ github.ref_type }}" -eq "tag") {
             $appVersion = "${{ github.ref_name }}".Trim().TrimStart("v", "V")
           } else {
-            $appVersion = "3.1.${{ github.run_number }}"
+            $appVersion = "3.2.${{ github.run_number }}-ci"
           }
           $releaseTag = "v$appVersion"
           "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Resolved version: $appVersion (tag: $releaseTag)"
+          "SHOULD_PUBLISH_RELEASE=$($isRelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Resolved version: $appVersion (tag: $releaseTag, publish: $isRelease)"
 
-      - name: Build udp-relay (Windows x64)
+      - name: Build & test udp-relay (Windows x64)
         shell: pwsh
         run: |
+          cargo test --workspace
           cargo build --release -p udp-relay --target x86_64-pc-windows-msvc
 
-      - name: Checkout RustDesk & apply patches
+      - name: Checkout RustDesk & apply overlay + minimal patches
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -112,8 +121,8 @@ jobs:
           cd rustdesk
           git checkout ${{ env.RUSTDESK_COMMIT }}
           git submodule update --init --recursive
-          git apply --ignore-whitespace "$root\patches\rustdesk.patch"
-          git -C libs/hbb_common apply --ignore-whitespace "$root\patches\hbb_common.patch"
+          cd $root
+          & "$root\scripts\apply_overlay.ps1" -RootDir $root
 
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
@@ -131,7 +140,7 @@ jobs:
           cd rustdesk
           C:\vcpkg\vcpkg.exe install --triplet x64-windows-static --x-install-root="C:\vcpkg\installed"
 
-      - name: Generate flutter_rust_bridge
+      - name: Generate flutter_rust_bridge & run Flutter static analysis
         shell: pwsh
         env:
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
@@ -143,6 +152,8 @@ jobs:
           flutter pub get
           cd ..
           flutter_rust_bridge_codegen --llvm-path "C:\Program Files\LLVM" --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart
+          cd flutter
+          dart analyze lib/desktop/pages/remoto_uu_shell.dart lib/utils/remoto_updater.dart lib/utils/remoto_i18n.dart
 
       - name: Build RustDesk + Flutter (Windows x64)
         shell: pwsh
@@ -163,8 +174,10 @@ jobs:
             Copy-Item "target/release/deps/dylib_virtual_display.dll" $rel -Force
           }
 
-      - name: Package one-click EXE installer and latest.json
+      - name: Package one-click EXE installer and signed latest.json
         shell: pwsh
+        env:
+          REMOTO_UPDATE_SIGNING_KEY: ${{ secrets.REMOTO_UPDATE_SIGNING_KEY }}
         run: |
           $ErrorActionPreference = "Stop"
           $version = $env:APP_VERSION
@@ -173,7 +186,6 @@ jobs:
           $outDir = "release-out"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          # Compile single-file Windows x64 installer EXE with integrated service install
           $exeBase = "RemotoControl-$tag-win64"
           $exeName = "$exeBase.exe"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -188,7 +200,6 @@ jobs:
             throw "Installer EXE not found at $dstExe"
           }
 
-          # Server relay assets (NOT .exe, so auto-updaters never confuse relay with client)
           $linuxRelayName = "udp-relay-$tag-linux-x64"
           $winRelayZipName = "udp-relay-$tag-win64.zip"
           Copy-Item "relay-out/udp-relay-linux-x64" (Join-Path $outDir $linuxRelayName) -Force
@@ -203,10 +214,10 @@ jobs:
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "SHA256SUMS.txt"), ($lines -join "`n") + "`n", $utf8NoBom)
 
-          # Generate latest.json for GitHub auto-update pointing strictly to the client installer EXE
           $commitMsg = (git log -1 --pretty=%s)
           $publishedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
           $downloadUrl = "https://github.com/$repo/releases/download/$tag/$exeName"
+          $manifestPath = Join-Path (Resolve-Path $outDir) "latest.json"
           $manifest = [ordered]@{
             version      = $version
             tag          = $tag
@@ -216,11 +227,23 @@ jobs:
             download_url = $downloadUrl
             sha256       = $exeSha256
           } | ConvertTo-Json -Depth 4
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $outDir) "latest.json"), $manifest, $utf8NoBom)
-          Write-Host "Generated latest.json:"
-          Write-Host $manifest
+          [System.IO.File]::WriteAllText($manifestPath, $manifest, $utf8NoBom)
 
-      - name: Publish GitHub Release
+          if ($env:SHOULD_PUBLISH_RELEASE -eq "true") {
+            node scripts/sign_manifest.mjs "$manifestPath"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Host "Generated latest.json:"
+          Get-Content $manifestPath
+
+      - name: Upload CI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: remotocontrol-win64-${{ env.RELEASE_TAG }}
+          path: release-out/
+
+      - name: Publish GitHub Release (Tag or manual dispatch only)
+        if: env.SHOULD_PUBLISH_RELEASE == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -229,7 +252,7 @@ jobs:
           $tag = $env:RELEASE_TAG
           $commitSha = "${{ github.sha }}"
           $commitMsg = (git log -1 --pretty=%s)
-          $notes = "### RemotoControl (UU-Style Pure-UDP) $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Windows x64 one-click EXE installer (auto-installs service, auto-bypasses VPN/TUN, CN/EN only).`n- Auto-update manifest: ``latest.json`` included."
+          $notes = "### RemotoControl (UU-Style Pure-UDP) $tag`n`n- Commit: ``$commitSha```n- Summary: $commitMsg`n- Windows x64 one-click EXE installer (0-UAC service-hosted Ed25519 signed hot-updates, zero-residue exit, privacy curtain, super-screen, IPv6 VPN bypass, CN/EN)."
 
           $assets = @(
             "release-out/RemotoControl-$tag-win64.exe",

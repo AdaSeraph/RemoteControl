@@ -723,3138 +723,6 @@ index 6440e55..cec71bb 100644
              ),
            );
    }
-diff --git a/flutter/lib/desktop/pages/remoto_uu_shell.dart b/flutter/lib/desktop/pages/remoto_uu_shell.dart
-new file mode 100644
-index 0000000..31da3f6
---- /dev/null
-+++ b/flutter/lib/desktop/pages/remoto_uu_shell.dart
-@@ -0,0 +1,3126 @@
-+import 'dart:async';
-+import 'dart:convert';
-+import 'dart:io';
-+import 'dart:math' as math;
-+
-+import 'package:flutter/material.dart';
-+import 'package:flutter/services.dart';
-+import 'package:flutter_hbb/common.dart' hide Dialog;
-+import 'package:flutter_hbb/consts.dart';
-+import 'package:flutter_hbb/mobile/widgets/dialog.dart' show showServerSettings;
-+import 'package:flutter_hbb/models/peer_model.dart';
-+import 'package:flutter_hbb/models/platform_model.dart';
-+import 'package:flutter_hbb/models/server_model.dart';
-+import 'package:flutter_hbb/models/state_model.dart';
-+import 'package:flutter_hbb/utils/remoto_updater.dart';
-+import 'package:get/get.dart';
-+import 'package:window_manager/window_manager.dart';
-+
-+const String _kTrustedDevicesKey = 'remoto-trusted-devices';
-+const String _kCloseActionKey = 'remoto-close-action'; // '' = ask, 'tray' = hide, 'exit' = quit
-+
-+class _TrustedDevice {
-+  final String id;
-+  final String alias;
-+  final String password;
-+
-+  const _TrustedDevice({
-+    required this.id,
-+    this.alias = '',
-+    this.password = '',
-+  });
-+
-+  factory _TrustedDevice.fromJson(Map<String, dynamic> j) => _TrustedDevice(
-+        id: (j['id'] ?? '').toString().replaceAll(' ', '').trim(),
-+        alias: (j['alias'] ?? '').toString().trim(),
-+        password: (j['password'] ?? '').toString(),
-+      );
-+
-+  Map<String, dynamic> toJson() => {
-+        'id': id,
-+        'alias': alias,
-+        'password': password,
-+      };
-+}
-+
-+enum _NavSection {
-+  deviceDetail,
-+  allDevices,
-+  assist,
-+  settings,
-+}
-+
-+/// Global controller so external callers (e.g. DesktopTabPage.onAddSetting)
-+/// can navigate the UU-style main shell cleanly.
-+class RemotoShellController extends GetxController {
-+  final Rx<_NavSection> section = _NavSection.assist.obs;
-+  final RxString selectedPeerId = ''.obs;
-+  final RxInt settingsTabIndex = 0.obs;
-+
-+  void openSettings([int tabIndex = 0]) {
-+    settingsTabIndex.value = tabIndex;
-+    section.value = _NavSection.settings;
-+  }
-+
-+  void openDevice(String peerId) {
-+    selectedPeerId.value = peerId;
-+    section.value = _NavSection.deviceDetail;
-+  }
-+}
-+
-+class RemotoMainShell extends StatefulWidget {
-+  const RemotoMainShell({Key? key}) : super(key: key);
-+
-+  @override
-+  State<RemotoMainShell> createState() => _RemotoMainShellState();
-+}
-+
-+class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
-+  late final RemotoShellController _shell;
-+  late final Peers _recentPeers;
-+  late final Peers _trustedStatusPeers;
-+  final TextEditingController _partnerIdCtrl = TextEditingController();
-+  final TextEditingController _allSearchCtrl = TextEditingController();
-+  final List<_TrustedDevice> _trustedDevices = <_TrustedDevice>[];
-+
-+  bool _myDevicesExpanded = true;
-+  bool _assistExpanded = true;
-+  bool _showPassword = false;
-+  bool _allowRemoteAssist = true;
-+  bool _isMaximized = false;
-+  bool _closeDialogOpen = false;
-+  Timer? _refreshTimer;
-+  Timer? _statusTimer;
-+
-+  @override
-+  void initState() {
-+    super.initState();
-+    _shell = Get.isRegistered<RemotoShellController>()
-+        ? Get.find<RemotoShellController>()
-+        : Get.put(RemotoShellController(), permanent: true);
-+
-+    _recentPeers = Peers(
-+      name: 'remoto_uu_recent',
-+      getInitPeers: null,
-+      loadEvent: 'load_recent_peers',
-+    );
-+    // Reuse RustDesk's built-in fav-peer online probe channel for trusted devices.
-+    _trustedStatusPeers = Peers(
-+      name: 'remoto_uu_trusted_status',
-+      getInitPeers: null,
-+      loadEvent: 'load_fav_peers',
-+    );
-+    _recentPeers.addListener(_onPeersChanged);
-+    _trustedStatusPeers.addListener(_onPeersChanged);
-+
-+    windowManager.addListener(this);
-+    _syncMaximizedState();
-+    _loadTrustedDevices();
-+    _syncAllowAssistState();
-+
-+    _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-+      _pollServiceAndId();
-+    });
-+    _pollServiceAndId();
-+
-+    _refreshTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-+      bind.mainLoadRecentPeers();
-+      bind.mainLoadFavPeers();
-+    });
-+
-+    WidgetsBinding.instance.addPostFrameCallback((_) {
-+      if (!mounted) return;
-+      final autoCheck = bind.mainGetLocalOption(key: 'remoto-auto-update');
-+      if (autoCheck != 'N') {
-+        RemotoUpdaterController.instance.checkAndPromptOnStartup(context);
-+      }
-+    });
-+  }
-+
-+  Future<void> _pollServiceAndId() async {
-+    try {
-+      await gFFI.serverModel.fetchID();
-+      final status =
-+          jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
-+      final statusNum = status['status_num'] as int;
-+      if (statusNum == 0) {
-+        stateGlobal.svcStatus.value = SvcStatus.connecting;
-+      } else if (statusNum == 1) {
-+        stateGlobal.svcStatus.value = SvcStatus.ready;
-+      } else {
-+        stateGlobal.svcStatus.value = SvcStatus.notReady;
-+      }
-+      if (status['video_conn_count'] is int) {
-+        stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
-+      }
-+      final stopped = bind.mainGetOptionSync(key: kOptionStopService) == 'Y';
-+      if (mounted && _allowRemoteAssist == stopped) {
-+        setState(() => _allowRemoteAssist = !stopped);
-+      }
-+    } catch (_) {}
-+  }
-+
-+  Future<void> _syncMaximizedState() async {
-+    try {
-+      await windowManager.setMinimumSize(const Size(820, 560));
-+      final m = await windowManager.isMaximized();
-+      if (!m) {
-+        final sz = await windowManager.getSize();
-+        if (sz.width < 940 || sz.height < 640) {
-+          await windowManager.setSize(
-+            Size(sz.width < 960 ? 960 : sz.width, sz.height < 660 ? 660 : sz.height),
-+          );
-+        }
-+      }
-+      if (mounted) setState(() => _isMaximized = m);
-+    } catch (_) {}
-+  }
-+
-+  @override
-+  void onWindowMaximize() {
-+    if (mounted) setState(() => _isMaximized = true);
-+  }
-+
-+  @override
-+  void onWindowUnmaximize() {
-+    if (mounted) setState(() => _isMaximized = false);
-+  }
-+
-+  @override
-+  void onWindowClose() {
-+    _handleCloseRequest();
-+  }
-+
-+  Future<void> _performMinimizeToTray() async {
-+    try {
-+      await windowManager.hide();
-+    } catch (_) {}
-+  }
-+
-+  Future<void> _performExitApp() async {
-+    try {
-+      await windowManager.setPreventClose(false);
-+      await windowManager.destroy();
-+    } catch (_) {}
-+    exit(0);
-+  }
-+
-+  Future<void> _handleCloseRequest() async {
-+    final pref = bind.mainGetLocalOption(key: _kCloseActionKey);
-+    if (pref == 'tray') {
-+      await _performMinimizeToTray();
-+      return;
-+    }
-+    if (pref == 'exit') {
-+      await _performExitApp();
-+      return;
-+    }
-+    if (_closeDialogOpen || !mounted) return;
-+    _closeDialogOpen = true;
-+
-+    String selected = 'tray';
-+    bool remember = false;
-+    final isDark = Theme.of(context).brightness == Brightness.dark;
-+    final dividerColor = isDark ? const Color(0xFF262B36) : const Color(0xFFE8ECF2);
-+    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-+
-+    final result = await showDialog<String>(
-+      context: context,
-+      barrierDismissible: true,
-+      builder: (ctx) => StatefulBuilder(
-+        builder: (ctx, setLocal) => Dialog(
-+          backgroundColor: Colors.transparent,
-+          child: Container(
-+            width: 400,
-+            padding: const EdgeInsets.fromLTRB(26, 24, 26, 22),
-+            decoration: BoxDecoration(
-+              color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+              borderRadius: BorderRadius.circular(14),
-+              border: Border.all(color: dividerColor),
-+              boxShadow: [
-+                BoxShadow(
-+                  color: Colors.black.withOpacity(0.16),
-+                  blurRadius: 26,
-+                  offset: const Offset(0, 10),
-+                ),
-+              ],
-+            ),
-+            child: Column(
-+              mainAxisSize: MainAxisSize.min,
-+              crossAxisAlignment: CrossAxisAlignment.start,
-+              children: [
-+                Text(
-+                  '关闭主窗口',
-+                  style: TextStyle(
-+                    fontSize: 18,
-+                    fontWeight: FontWeight.w600,
-+                    color: titleColor,
-+                  ),
-+                ),
-+                const SizedBox(height: 6),
-+                Text(
-+                  '请选择关闭窗口时的操作：',
-+                  style: TextStyle(fontSize: 13, color: subColor),
-+                ),
-+                const SizedBox(height: 16),
-+                RadioListTile<String>(
-+                  value: 'tray',
-+                  groupValue: selected,
-+                  activeColor: const Color(0xFF2B73FF),
-+                  contentPadding: EdgeInsets.zero,
-+                  dense: true,
-+                  title: Text('最小化到系统托盘（推荐）',
-+                      style: TextStyle(
-+                          fontSize: 14, fontWeight: FontWeight.w500, color: titleColor)),
-+                  subtitle: Text('保持后台运行，可随时被远程连接',
-+                      style: TextStyle(fontSize: 12, color: subColor)),
-+                  onChanged: (v) => setLocal(() => selected = v ?? 'tray'),
-+                ),
-+                const SizedBox(height: 6),
-+                RadioListTile<String>(
-+                  value: 'exit',
-+                  groupValue: selected,
-+                  activeColor: const Color(0xFF2B73FF),
-+                  contentPadding: EdgeInsets.zero,
-+                  dense: true,
-+                  title: Text('直接退出程序',
-+                      style: TextStyle(
-+                          fontSize: 14, fontWeight: FontWeight.w500, color: titleColor)),
-+                  subtitle: Text('关闭当前客户端主窗口',
-+                      style: TextStyle(fontSize: 12, color: subColor)),
-+                  onChanged: (v) => setLocal(() => selected = v ?? 'exit'),
-+                ),
-+                const SizedBox(height: 10),
-+                InkWell(
-+                  onTap: () => setLocal(() => remember = !remember),
-+                  borderRadius: BorderRadius.circular(6),
-+                  child: Row(
-+                    mainAxisSize: MainAxisSize.min,
-+                    children: [
-+                      SizedBox(
-+                        width: 24,
-+                        height: 24,
-+                        child: Checkbox(
-+                          value: remember,
-+                          activeColor: const Color(0xFF2B73FF),
-+                          onChanged: (v) => setLocal(() => remember = v ?? false),
-+                        ),
-+                      ),
-+                      const SizedBox(width: 6),
-+                      Text('记住我的选择，下次不再提示',
-+                          style: TextStyle(fontSize: 12.5, color: subColor)),
-+                    ],
-+                  ),
-+                ),
-+                const SizedBox(height: 20),
-+                Row(
-+                  mainAxisAlignment: MainAxisAlignment.end,
-+                  children: [
-+                    OutlinedButton(
-+                      onPressed: () => Navigator.of(ctx).pop(null),
-+                      style: OutlinedButton.styleFrom(
-+                        side: BorderSide(color: dividerColor),
-+                        shape: RoundedRectangleBorder(
-+                            borderRadius: BorderRadius.circular(8)),
-+                      ),
-+                      child: Text('取消', style: TextStyle(color: titleColor)),
-+                    ),
-+                    const SizedBox(width: 10),
-+                    ElevatedButton(
-+                      onPressed: () => Navigator.of(ctx).pop(selected),
-+                      style: ElevatedButton.styleFrom(
-+                        backgroundColor: const Color(0xFF2B73FF),
-+                        foregroundColor: Colors.white,
-+                        elevation: 0,
-+                        shape: RoundedRectangleBorder(
-+                            borderRadius: BorderRadius.circular(8)),
-+                      ),
-+                      child: const Text('确定'),
-+                    ),
-+                  ],
-+                ),
-+              ],
-+            ),
-+          ),
-+        ),
-+      ),
-+    );
-+
-+    _closeDialogOpen = false;
-+    if (result == null) return;
-+    if (remember) {
-+      await bind.mainSetLocalOption(key: _kCloseActionKey, value: result);
-+    }
-+    if (result == 'tray') {
-+      await _performMinimizeToTray();
-+    } else if (result == 'exit') {
-+      await _performExitApp();
-+    }
-+  }
-+
-+  void _syncAllowAssistState() {
-+    final stopped = bind.mainGetOptionSync(key: kOptionStopService) == 'Y';
-+    setState(() => _allowRemoteAssist = !stopped);
-+  }
-+
-+  Future<void> _loadTrustedDevices() async {
-+    try {
-+      final raw = bind.mainGetLocalOption(key: _kTrustedDevicesKey);
-+      final parsed = <_TrustedDevice>[];
-+      if (raw.trim().isNotEmpty) {
-+        final list = jsonDecode(raw) as List<dynamic>;
-+        for (final item in list) {
-+          if (item is Map<String, dynamic>) {
-+            final d = _TrustedDevice.fromJson(item);
-+            if (d.id.isNotEmpty) parsed.add(d);
-+          }
-+        }
-+      }
-+      if (mounted) {
-+        setState(() {
-+          _trustedDevices
-+            ..clear()
-+            ..addAll(parsed);
-+        });
-+      }
-+      // Mirror trusted IDs into RustDesk's fav store so online status is probed automatically.
-+      await bind.mainStoreFav(favs: parsed.map((e) => e.id).toList());
-+    } catch (_) {}
-+    bind.mainLoadRecentPeers();
-+    bind.mainLoadFavPeers();
-+  }
-+
-+  Future<void> _saveTrustedDevices() async {
-+    final encoded = jsonEncode(_trustedDevices.map((e) => e.toJson()).toList());
-+    await bind.mainSetLocalOption(key: _kTrustedDevicesKey, value: encoded);
-+    await bind.mainStoreFav(favs: _trustedDevices.map((e) => e.id).toList());
-+    bind.mainLoadFavPeers();
-+    if (mounted) setState(() {});
-+  }
-+
-+  void _onPeersChanged() {
-+    if (mounted) setState(() {});
-+  }
-+
-+  @override
-+  void dispose() {
-+    _statusTimer?.cancel();
-+    _refreshTimer?.cancel();
-+    windowManager.removeListener(this);
-+    _recentPeers.removeListener(_onPeersChanged);
-+    _trustedStatusPeers.removeListener(_onPeersChanged);
-+    _recentPeers.dispose();
-+    _trustedStatusPeers.dispose();
-+    _partnerIdCtrl.dispose();
-+    _allSearchCtrl.dispose();
-+    super.dispose();
-+  }
-+
-+  bool _isTrusted(String id) {
-+    final clean = id.replaceAll(' ', '').trim();
-+    return _trustedDevices.any((d) => d.id == clean);
-+  }
-+
-+  _TrustedDevice? _findTrusted(String id) {
-+    final clean = id.replaceAll(' ', '').trim();
-+    for (final d in _trustedDevices) {
-+      if (d.id == clean) return d;
-+    }
-+    return null;
-+  }
-+
-+  bool _isPeerOnline(String id) {
-+    for (final p in _trustedStatusPeers.peers) {
-+      if (p.id == id) return p.online;
-+    }
-+    for (final p in _recentPeers.peers) {
-+      if (p.id == id) return p.online;
-+    }
-+    return false;
-+  }
-+
-+  String _trustedDisplayName(_TrustedDevice device) {
-+    if (device.alias.isNotEmpty) return device.alias;
-+    for (final p in _trustedStatusPeers.peers) {
-+      if (p.id == device.id && p.hostname.trim().isNotEmpty) {
-+        return p.hostname.trim();
-+      }
-+    }
-+    for (final p in _recentPeers.peers) {
-+      if (p.id == device.id && p.hostname.trim().isNotEmpty) {
-+        return p.hostname.trim();
-+      }
-+    }
-+    return _formatId(device.id);
-+  }
-+
-+  String _formatId(String raw) {
-+    final digits = raw.replaceAll(' ', '');
-+    if (digits.length == 9) {
-+      return '${digits.substring(0, 3)} ${digits.substring(3, 6)} ${digits.substring(6)}';
-+    }
-+    return raw.isEmpty ? '--- --- ---' : raw;
-+  }
-+
-+  void _toast(String msg) {
-+    if (!mounted) return;
-+    ScaffoldMessenger.of(context).clearSnackBars();
-+    ScaffoldMessenger.of(context).showSnackBar(
-+      SnackBar(
-+        content: Text(msg, style: const TextStyle(fontSize: 13)),
-+        behavior: SnackBarBehavior.floating,
-+        width: 340,
-+        duration: const Duration(seconds: 2),
-+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-+      ),
-+    );
-+  }
-+
-+  void _connectTrusted(
-+    _TrustedDevice device, {
-+    bool isFileTransfer = false,
-+    bool isTerminal = false,
-+  }) {
-+    connect(
-+      context,
-+      device.id,
-+      isFileTransfer: isFileTransfer,
-+      isTerminal: isTerminal,
-+      password: device.password.isNotEmpty ? device.password : null,
-+    );
-+  }
-+
-+  Future<void> _showTrustDeviceDialog({
-+    String initialId = '',
-+    String initialAlias = '',
-+    String initialPassword = '',
-+    bool isEdit = false,
-+  }) async {
-+    final idCtrl = TextEditingController(text: initialId);
-+    final aliasCtrl = TextEditingController(text: initialAlias);
-+    final pwdCtrl = TextEditingController(text: initialPassword);
-+
-+    final ok = await showDialog<bool>(
-+      context: context,
-+      builder: (ctx) => AlertDialog(
-+        title: Text(isEdit ? '编辑信任设备' : '添加信任设备'),
-+        content: SizedBox(
-+          width: 360,
-+          child: Column(
-+            mainAxisSize: MainAxisSize.min,
-+            children: [
-+              TextField(
-+                controller: idCtrl,
-+                enabled: !isEdit,
-+                autofocus: initialId.isEmpty,
-+                decoration: const InputDecoration(
-+                  labelText: '设备 ID',
-+                  hintText: '例如 388038289',
-+                ),
-+              ),
-+              const SizedBox(height: 12),
-+              TextField(
-+                controller: aliasCtrl,
-+                autofocus: initialId.isNotEmpty,
-+                decoration: const InputDecoration(
-+                  labelText: '设备备注名称',
-+                  hintText: '例如 家里台式机 / 办公室电脑',
-+                ),
-+              ),
-+              const SizedBox(height: 12),
-+              TextField(
-+                controller: pwdCtrl,
-+                obscureText: true,
-+                decoration: const InputDecoration(
-+                  labelText: '访问密码（填写对方固定密码即可随时免密直连）',
-+                  hintText: '留空则连接时手动输入密码',
-+                ),
-+              ),
-+            ],
-+          ),
-+        ),
-+        actions: [
-+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-+          ElevatedButton(
-+            onPressed: () => Navigator.pop(ctx, true),
-+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
-+            child: Text(isEdit ? '保存' : '信任并添加',
-+                style: const TextStyle(color: Colors.white)),
-+          ),
-+        ],
-+      ),
-+    );
-+
-+    if (ok == true) {
-+      final cleanId = idCtrl.text.replaceAll(' ', '').trim();
-+      if (cleanId.isEmpty) {
-+        _toast('请输入有效的设备 ID');
-+        return;
-+      }
-+      final newEntry = _TrustedDevice(
-+        id: cleanId,
-+        alias: aliasCtrl.text.trim(),
-+        password: pwdCtrl.text,
-+      );
-+      final idx = _trustedDevices.indexWhere((d) => d.id == cleanId);
-+      if (idx >= 0) {
-+        _trustedDevices[idx] = newEntry;
-+      } else {
-+        _trustedDevices.insert(0, newEntry);
-+      }
-+      if (newEntry.alias.isNotEmpty) {
-+        await bind.mainSetPeerAlias(id: cleanId, alias: newEntry.alias);
-+      }
-+      await _saveTrustedDevices();
-+      _toast(isEdit ? '已更新信任设备信息' : '已信任并永久添加到「我的设备」');
-+    }
-+  }
-+
-+  Future<void> _removeTrustedDevice(String id) async {
-+    _trustedDevices.removeWhere((d) => d.id == id);
-+    await _saveTrustedDevices();
-+    if (_shell.selectedPeerId.value == id) {
-+      _shell.section.value = _NavSection.allDevices;
-+    }
-+    _toast('已取消信任并从「我的设备」移除');
-+  }
-+
-+  Future<void> _removeRecentPeer(String id) async {
-+    await bind.mainRemovePeer(id: id);
-+    bind.mainLoadRecentPeers();
-+  }
-+
-+  Future<void> _clearAllRecent() async {
-+    final ids = _recentPeers.peers.map((e) => e.id).toList();
-+    for (final id in ids) {
-+      await bind.mainRemovePeer(id: id);
-+    }
-+    bind.mainLoadRecentPeers();
-+    _toast('已清除最近连接记录');
-+  }
-+
-+  Future<void> _showMoreToolsModal(_TrustedDevice device) async {
-+    final isDark = Theme.of(context).brightness == Brightness.dark;
-+    await showDialog(
-+      context: context,
-+      builder: (ctx) {
-+        Widget toolRow(IconData icon, String title, VoidCallback onTap,
-+            {bool destructive = false}) {
-+          final fg = destructive
-+              ? const Color(0xFFEF4444)
-+              : (isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129));
-+          return Padding(
-+            padding: const EdgeInsets.only(bottom: 10),
-+            child: InkWell(
-+              onTap: () {
-+                Navigator.of(ctx).pop();
-+                onTap();
-+              },
-+              borderRadius: BorderRadius.circular(10),
-+              child: Container(
-+                height: 52,
-+                padding: const EdgeInsets.symmetric(horizontal: 18),
-+                decoration: BoxDecoration(
-+                  color: isDark ? const Color(0xFF232732) : const Color(0xFFF8F9FB),
-+                  borderRadius: BorderRadius.circular(10),
-+                  border: Border.all(
-+                    color: isDark ? const Color(0xFF2E3442) : const Color(0xFFECEFF4),
-+                  ),
-+                ),
-+                child: Row(
-+                  children: [
-+                    Icon(icon, size: 20, color: fg),
-+                    const SizedBox(width: 14),
-+                    Expanded(
-+                      child: Text(
-+                        title,
-+                        style: TextStyle(
-+                          fontSize: 14,
-+                          fontWeight: FontWeight.w500,
-+                          color: fg,
-+                        ),
-+                      ),
-+                    ),
-+                    Icon(Icons.chevron_right_rounded,
-+                        size: 20,
-+                        color: isDark ? const Color(0xFF6B7280) : const Color(0xFF9AA3B2)),
-+                  ],
-+                ),
-+              ),
-+            ),
-+          );
-+        }
-+
-+        return Dialog(
-+          backgroundColor: Colors.transparent,
-+          child: Container(
-+            width: 440,
-+            padding: const EdgeInsets.fromLTRB(26, 24, 26, 22),
-+            decoration: BoxDecoration(
-+              color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+              borderRadius: BorderRadius.circular(16),
-+              boxShadow: [
-+                BoxShadow(
-+                  color: Colors.black.withOpacity(0.14),
-+                  blurRadius: 28,
-+                  offset: const Offset(0, 12),
-+                ),
-+              ],
-+            ),
-+            child: Column(
-+              mainAxisSize: MainAxisSize.min,
-+              crossAxisAlignment: CrossAxisAlignment.start,
-+              children: [
-+                Text(
-+                  '更多工具',
-+                  style: TextStyle(
-+                    fontSize: 18,
-+                    fontWeight: FontWeight.w600,
-+                    color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
-+                  ),
-+                ),
-+                const SizedBox(height: 18),
-+                toolRow(Icons.drive_file_move_outlined, '文件传输',
-+                    () => _connectTrusted(device, isFileTransfer: true)),
-+                toolRow(Icons.terminal_rounded, '终端',
-+                    () => _connectTrusted(device, isTerminal: true)),
-+                toolRow(
-+                  Icons.edit_outlined,
-+                  '编辑备注与免密凭证',
-+                  () => _showTrustDeviceDialog(
-+                    initialId: device.id,
-+                    initialAlias: device.alias,
-+                    initialPassword: device.password,
-+                    isEdit: true,
-+                  ),
-+                ),
-+                toolRow(
-+                  Icons.link_off_rounded,
-+                  '取消信任并移除',
-+                  () => _removeTrustedDevice(device.id),
-+                  destructive: true,
-+                ),
-+                const SizedBox(height: 8),
-+                Center(
-+                  child: SizedBox(
-+                    width: 210,
-+                    height: 38,
-+                    child: OutlinedButton(
-+                      onPressed: () => Navigator.of(ctx).pop(),
-+                      style: OutlinedButton.styleFrom(
-+                        side: BorderSide(
-+                          color: isDark ? const Color(0xFF3A4150) : const Color(0xFFD8DEE8),
-+                        ),
-+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-+                      ),
-+                      child: Text(
-+                        '关闭',
-+                        style: TextStyle(
-+                          color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
-+                        ),
-+                      ),
-+                    ),
-+                  ),
-+                ),
-+              ],
-+            ),
-+          ),
-+        );
-+      },
-+    );
-+  }
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final isDark = Theme.of(context).brightness == Brightness.dark;
-+    final topBarBg = isDark ? const Color(0xFF181B22) : const Color(0xFFF7F8FA);
-+    final sidebarBg = isDark ? const Color(0xFF161920) : const Color(0xFFF3F5F8);
-+    final contentBg = isDark ? const Color(0xFF14161B) : Colors.white;
-+    final dividerColor = isDark ? const Color(0xFF262B36) : const Color(0xFFE8ECF2);
-+
-+    return Scaffold(
-+      backgroundColor: contentBg,
-+      body: Column(
-+        children: [
-+          _buildTopBar(context, isDark, topBarBg, dividerColor),
-+          Expanded(
-+            child: Row(
-+              children: [
-+                // Left Sidebar
-+                Container(
-+                  width: 204,
-+                  decoration: BoxDecoration(
-+                    color: sidebarBg,
-+                    border: Border(right: BorderSide(color: dividerColor, width: 1)),
-+                  ),
-+                  child: _buildSidebar(context, isDark, dividerColor),
-+                ),
-+                // Main Content Area
-+                Expanded(
-+                  child: Container(
-+                    color: contentBg,
-+                    child: Obx(() {
-+                      switch (_shell.section.value) {
-+                        case _NavSection.deviceDetail:
-+                          final device = _findTrusted(_shell.selectedPeerId.value);
-+                          if (device == null) {
-+                            return _buildAllDevicesPage(context, isDark, dividerColor);
-+                          }
-+                          return _buildDeviceDetailPage(context, device, isDark, dividerColor);
-+                        case _NavSection.allDevices:
-+                          return _buildAllDevicesPage(context, isDark, dividerColor);
-+                        case _NavSection.assist:
-+                          return _buildAssistPage(context, isDark, dividerColor);
-+                        case _NavSection.settings:
-+                          return _buildSettingsPage(context, isDark, dividerColor);
-+                      }
-+                    }),
-+                  ),
-+                ),
-+              ],
-+            ),
-+          ),
-+        ],
-+      ),
-+    );
-+  }
-+
-+  Widget _buildTopBar(
-+      BuildContext context, bool isDark, Color bg, Color dividerColor) {
-+    final updater = RemotoUpdaterController.instance;
-+    final iconColor = isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48);
-+
-+    return Container(
-+      height: 46,
-+      decoration: BoxDecoration(
-+        color: bg,
-+        border: Border(bottom: BorderSide(color: dividerColor, width: 1)),
-+      ),
-+      child: Row(
-+        children: [
-+          Expanded(
-+            child: DragToMoveArea(
-+              child: Padding(
-+                padding: const EdgeInsets.only(left: 16),
-+                child: Row(
-+                  children: [
-+                    const _RemotoBrandLogo(size: 22),
-+                    const SizedBox(width: 9),
-+                    Text(
-+                      'RemotoControl',
-+                      style: TextStyle(
-+                        fontSize: 14.5,
-+                        fontWeight: FontWeight.w600,
-+                        letterSpacing: 0.2,
-+                        color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
-+                      ),
-+                    ),
-+                  ],
-+                ),
-+              ),
-+            ),
-+          ),
-+          Obx(() {
-+            if (!updater.hasUpdate.value || updater.latestRelease.value == null) {
-+              return const SizedBox.shrink();
-+            }
-+            return Tooltip(
-+              message: '发现新版本 ${updater.latestRelease.value!.version}，点击更新',
-+              child: InkWell(
-+                onTap: () => showRemotoUpdateDialog(context, updater.latestRelease.value!),
-+                borderRadius: BorderRadius.circular(16),
-+                child: Padding(
-+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-+                  child: Container(
-+                    width: 22,
-+                    height: 22,
-+                    decoration: const BoxDecoration(
-+                      color: Color(0xFF22C55E),
-+                      shape: BoxShape.circle,
-+                    ),
-+                    child: const Icon(Icons.arrow_upward_rounded,
-+                        color: Colors.white, size: 14),
-+                  ),
-+                ),
-+              ),
-+            );
-+          }),
-+          Tooltip(
-+            message: isDark ? '切换浅色模式' : '切换深色模式',
-+            child: IconButton(
-+              icon: Icon(
-+                isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-+                size: 18,
-+                color: iconColor,
-+              ),
-+              splashRadius: 16,
-+              onPressed: () {
-+                MyTheme.changeDarkMode(isDark ? ThemeMode.light : ThemeMode.dark);
-+              },
-+            ),
-+          ),
-+          PopupMenuButton<String>(
-+            tooltip: '菜单',
-+            offset: const Offset(0, 38),
-+            shape: RoundedRectangleBorder(
-+              borderRadius: BorderRadius.circular(10),
-+              side: BorderSide(color: dividerColor),
-+            ),
-+            color: isDark ? const Color(0xFF1E222B) : Colors.white,
-+            icon: Icon(Icons.menu_rounded, size: 19, color: iconColor),
-+            onSelected: (value) async {
-+              if (value == 'check_update') {
-+                final info = await updater.checkForUpdate(silent: false);
-+                if (!mounted) return;
-+                if (info != null) {
-+                  showRemotoUpdateDialog(context, info);
-+                } else {
-+                  _toast(updater.statusText.value.isNotEmpty
-+                      ? updater.statusText.value
-+                      : '当前已是最新版本 ($kRemotoAppVersion)');
-+                }
-+              } else if (value == 'network') {
-+                _shell.openSettings(3);
-+              } else if (value == 'about') {
-+                _shell.openSettings(4);
-+              }
-+            },
-+            itemBuilder: (_) => [
-+              PopupMenuItem(
-+                value: 'network',
-+                child: Row(
-+                  children: [
-+                    Icon(Icons.dns_outlined, size: 17, color: iconColor),
-+                    const SizedBox(width: 10),
-+                    const Text('服务器配置', style: TextStyle(fontSize: 13.5)),
-+                  ],
-+                ),
-+              ),
-+              PopupMenuItem(
-+                value: 'about',
-+                child: Row(
-+                  children: [
-+                    Icon(Icons.info_outline_rounded, size: 17, color: iconColor),
-+                    const SizedBox(width: 10),
-+                    const Text('关于', style: TextStyle(fontSize: 13.5)),
-+                  ],
-+                ),
-+              ),
-+              PopupMenuItem(
-+                value: 'check_update',
-+                child: Row(
-+                  children: [
-+                    Icon(Icons.arrow_circle_up_outlined, size: 17, color: iconColor),
-+                    const SizedBox(width: 10),
-+                    const Text('检查更新', style: TextStyle(fontSize: 13.5)),
-+                  ],
-+                ),
-+              ),
-+            ],
-+          ),
-+          Container(
-+            width: 1,
-+            height: 16,
-+            margin: const EdgeInsets.symmetric(horizontal: 4),
-+            color: dividerColor,
-+          ),
-+          _WindowControlBtn(
-+            icon: Icons.remove_rounded,
-+            color: iconColor,
-+            onTap: () => windowManager.minimize(),
-+          ),
-+          _WindowControlBtn(
-+            icon: _isMaximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
-+            size: _isMaximized ? 14 : 16,
-+            color: iconColor,
-+            onTap: () async {
-+              if (_isMaximized) {
-+                await windowManager.unmaximize();
-+              } else {
-+                await windowManager.maximize();
-+              }
-+            },
-+          ),
-+          _WindowControlBtn(
-+            icon: Icons.close_rounded,
-+            color: iconColor,
-+            isClose: true,
-+            onTap: _handleCloseRequest,
-+          ),
-+          const SizedBox(width: 4),
-+        ],
-+      ),
-+    );
-+  }
-+
-+  Widget _buildSidebar(BuildContext context, bool isDark, Color dividerColor) {
-+    final headerTextColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4E5969);
-+
-+    return Column(
-+      children: [
-+        // Offline / server disconnected banner (ONLY shown when not ready)
-+        Obx(() {
-+          final status = stateGlobal.svcStatus.value;
-+          if (status == SvcStatus.ready) return const SizedBox.shrink();
-+          return Container(
-+            margin: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-+            padding: const EdgeInsets.all(14),
-+            decoration: BoxDecoration(
-+              borderRadius: BorderRadius.circular(10),
-+              gradient: const LinearGradient(
-+                begin: Alignment.topLeft,
-+                end: Alignment.bottomRight,
-+                colors: [Color(0xFFF95A6B), Color(0xFFFF7A88)],
-+              ),
-+            ),
-+            child: Column(
-+              crossAxisAlignment: CrossAxisAlignment.start,
-+              children: [
-+                const Text(
-+                  '无法连接至服务器',
-+                  style: TextStyle(
-+                    color: Colors.white,
-+                    fontSize: 14,
-+                    fontWeight: FontWeight.w600,
-+                  ),
-+                ),
-+                const SizedBox(height: 4),
-+                Text(
-+                  status == SvcStatus.connecting
-+                      ? '正在重新建立纯 UDP 连接...'
-+                      : '请检查网络配置或服务器设置',
-+                  style: TextStyle(
-+                    color: Colors.white.withOpacity(0.92),
-+                    fontSize: 11.5,
-+                  ),
-+                ),
-+                const SizedBox(height: 10),
-+                SizedBox(
-+                  height: 28,
-+                  child: OutlinedButton(
-+                    onPressed: () {
-+                      gFFI.serverModel.startService();
-+                      _toast('正在重新连接服务器...');
-+                    },
-+                    style: OutlinedButton.styleFrom(
-+                      foregroundColor: Colors.white,
-+                      side: BorderSide(color: Colors.white.withOpacity(0.75)),
-+                      padding: const EdgeInsets.symmetric(horizontal: 14),
-+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-+                    ),
-+                    child: const Text('重新连接', style: TextStyle(fontSize: 12)),
-+                  ),
-+                ),
-+              ],
-+            ),
-+          );
-+        }),
-+        Expanded(
-+          child: ListView(
-+            padding: const EdgeInsets.symmetric(vertical: 10),
-+            children: [
-+              // Group 1: 我的设备 (Trusted Devices)
-+              _SidebarGroupHeader(
-+                icon: Icons.devices_rounded,
-+                title: '我的设备',
-+                expanded: _myDevicesExpanded,
-+                color: headerTextColor,
-+                onTap: () => setState(() => _myDevicesExpanded = !_myDevicesExpanded),
-+              ),
-+              if (_myDevicesExpanded) ...[
-+                for (final device in _trustedDevices.take(8))
-+                  Obx(() {
-+                    final selected = _shell.section.value == _NavSection.deviceDetail &&
-+                        _shell.selectedPeerId.value == device.id;
-+                    final online = _isPeerOnline(device.id);
-+                    return _SidebarNavItem(
-+                      selected: selected,
-+                      isDark: isDark,
-+                      leading: Row(
-+                        mainAxisSize: MainAxisSize.min,
-+                        children: [
-+                          Container(
-+                            width: 6,
-+                            height: 6,
-+                            decoration: BoxDecoration(
-+                              shape: BoxShape.circle,
-+                              color: online
-+                                  ? const Color(0xFF22C55E)
-+                                  : const Color(0xFFB0B7C3),
-+                            ),
-+                          ),
-+                          const SizedBox(width: 8),
-+                          Container(
-+                            width: 22,
-+                            height: 22,
-+                            decoration: BoxDecoration(
-+                              color: online
-+                                  ? const Color(0xFF2B73FF)
-+                                  : (isDark
-+                                      ? const Color(0xFF3A4150)
-+                                      : const Color(0xFFA9B1BC)),
-+                              borderRadius: BorderRadius.circular(5),
-+                            ),
-+                            child: const Icon(Icons.desktop_windows_rounded,
-+                                color: Colors.white, size: 13),
-+                          ),
-+                        ],
-+                      ),
-+                      label: _trustedDisplayName(device),
-+                      onTap: () => _shell.openDevice(device.id),
-+                    );
-+                  }),
-+                Obx(() => _SidebarNavItem(
-+                      selected: _shell.section.value == _NavSection.allDevices,
-+                      isDark: isDark,
-+                      leading: const Padding(
-+                        padding: EdgeInsets.only(left: 14),
-+                        child: Icon(Icons.grid_view_rounded,
-+                            size: 20, color: Color(0xFF2B73FF)),
-+                      ),
-+                      label: '全部设备',
-+                      onTap: () => _shell.section.value = _NavSection.allDevices,
-+                    )),
-+              ],
-+              const SizedBox(height: 10),
-+              // Group 2: 远程协助 (收藏设备已取消)
-+              _SidebarGroupHeader(
-+                icon: Icons.hub_outlined,
-+                title: '远程协助',
-+                expanded: _assistExpanded,
-+                color: headerTextColor,
-+                onTap: () => setState(() => _assistExpanded = !_assistExpanded),
-+              ),
-+              if (_assistExpanded) ...[
-+                Obx(() => _SidebarNavItem(
-+                      selected: _shell.section.value == _NavSection.assist,
-+                      isDark: isDark,
-+                      leading: const Padding(
-+                        padding: EdgeInsets.only(left: 14),
-+                        child: Icon(Icons.connect_without_contact_rounded,
-+                            size: 20, color: Color(0xFF2B73FF)),
-+                      ),
-+                      label: '开始协助',
-+                      onTap: () => _shell.section.value = _NavSection.assist,
-+                    )),
-+              ],
-+            ],
-+          ),
-+        ),
-+        // Bottom pinned Settings item
-+        Container(
-+          decoration: BoxDecoration(
-+            border: Border(top: BorderSide(color: dividerColor, width: 1)),
-+          ),
-+          padding: const EdgeInsets.symmetric(vertical: 8),
-+          child: Obx(() => _SidebarNavItem(
-+                selected: _shell.section.value == _NavSection.settings,
-+                isDark: isDark,
-+                leading: Padding(
-+                  padding: const EdgeInsets.only(left: 6),
-+                  child: Icon(
-+                    Icons.settings_outlined,
-+                    size: 19,
-+                    color: _shell.section.value == _NavSection.settings
-+                        ? const Color(0xFF2B73FF)
-+                        : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48)),
-+                  ),
-+                ),
-+                label: '设置',
-+                onTap: () => _shell.openSettings(0),
-+              )),
-+        ),
-+      ],
-+    );
-+  }
-+
-+  /// Page A: Trusted Device Detail (Hero Preview Card + Action Bar)
-+  Widget _buildDeviceDetailPage(
-+      BuildContext context, _TrustedDevice device, bool isDark, Color dividerColor) {
-+    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    final online = _isPeerOnline(device.id);
-+
-+    return SingleChildScrollView(
-+      padding: const EdgeInsets.fromLTRB(36, 26, 36, 28),
-+      child: Column(
-+        crossAxisAlignment: CrossAxisAlignment.start,
-+        children: [
-+          Row(
-+            children: [
-+              Container(
-+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-+                decoration: BoxDecoration(
-+                  color: online
-+                      ? (isDark ? const Color(0xFF232834) : const Color(0xFF1D2129))
-+                      : (isDark ? const Color(0xFF262A34) : const Color(0xFFE5E7EB)),
-+                  borderRadius: BorderRadius.circular(14),
-+                ),
-+                child: Row(
-+                  mainAxisSize: MainAxisSize.min,
-+                  children: [
-+                    Container(
-+                      width: 7,
-+                      height: 7,
-+                      decoration: BoxDecoration(
-+                        shape: BoxShape.circle,
-+                        color: online
-+                            ? const Color(0xFF22C55E)
-+                            : const Color(0xFF9CA3AF),
-+                      ),
-+                    ),
-+                    const SizedBox(width: 6),
-+                    Text(
-+                      online ? '在线' : '离线',
-+                      style: TextStyle(
-+                        fontSize: 12,
-+                        fontWeight: FontWeight.w500,
-+                        color: online
-+                            ? Colors.white
-+                            : (isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4B5563)),
-+                      ),
-+                    ),
-+                  ],
-+                ),
-+              ),
-+              const SizedBox(width: 12),
-+              Text(
-+                _trustedDisplayName(device),
-+                style: TextStyle(
-+                  fontSize: 22,
-+                  fontWeight: FontWeight.w700,
-+                  color: titleColor,
-+                ),
-+              ),
-+              const SizedBox(width: 6),
-+              PopupMenuButton<String>(
-+                icon: Icon(Icons.more_vert_rounded,
-+                    size: 20, color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4E5969)),
-+                onSelected: (v) {
-+                  if (v == 'edit') {
-+                    _showTrustDeviceDialog(
-+                      initialId: device.id,
-+                      initialAlias: device.alias,
-+                      initialPassword: device.password,
-+                      isEdit: true,
-+                    );
-+                  }
-+                  if (v == 'remove') _removeTrustedDevice(device.id);
-+                },
-+                itemBuilder: (_) => const [
-+                  PopupMenuItem(value: 'edit', child: Text('编辑备注与免密凭证')),
-+                  PopupMenuItem(value: 'remove', child: Text('取消信任并移除')),
-+                ],
-+              ),
-+            ],
-+          ),
-+          const SizedBox(height: 6),
-+          Row(
-+            children: [
-+              Text(
-+                '设备 ID: ${_formatId(device.id)}',
-+                style: TextStyle(
-+                  fontSize: 12.5,
-+                  color: isDark ? const Color(0xFF86909C) : const Color(0xFF6B7280),
-+                ),
-+              ),
-+              const SizedBox(width: 12),
-+              Container(
-+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-+                decoration: BoxDecoration(
-+                  color: const Color(0xFF2B73FF).withOpacity(0.12),
-+                  borderRadius: BorderRadius.circular(10),
-+                ),
-+                child: Text(
-+                  device.password.isNotEmpty ? '已信任 · 免密直连' : '已信任设备',
-+                  style: const TextStyle(
-+                    fontSize: 11,
-+                    fontWeight: FontWeight.w500,
-+                    color: Color(0xFF2B73FF),
-+                  ),
-+                ),
-+              ),
-+            ],
-+          ),
-+          const SizedBox(height: 20),
-+          // Hero Preview Card + Attached Tool Bar
-+          Container(
-+            decoration: BoxDecoration(
-+              borderRadius: BorderRadius.circular(14),
-+              border: Border.all(color: dividerColor),
-+              color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+              boxShadow: [
-+                BoxShadow(
-+                  color: Colors.black.withOpacity(isDark ? 0.22 : 0.04),
-+                  blurRadius: 16,
-+                  offset: const Offset(0, 6),
-+                ),
-+              ],
-+            ),
-+            clipBehavior: Clip.antiAlias,
-+            child: Column(
-+              children: [
-+                InkWell(
-+                  onTap: () => _connectTrusted(device),
-+                  child: SizedBox(
-+                    width: double.infinity,
-+                    height: 270,
-+                    child: Stack(
-+                      fit: StackFit.expand,
-+                      children: [
-+                        CustomPaint(painter: _RemotoHeroWavePainter(isDark: isDark)),
-+                        Center(
-+                          child: Container(
-+                            padding: const EdgeInsets.symmetric(
-+                                horizontal: 28, vertical: 13),
-+                            decoration: BoxDecoration(
-+                              color: Colors.black.withOpacity(0.28),
-+                              borderRadius: BorderRadius.circular(28),
-+                              border: Border.all(
-+                                color: Colors.white.withOpacity(0.35),
-+                                width: 1,
-+                              ),
-+                            ),
-+                            child: const Row(
-+                              mainAxisSize: MainAxisSize.min,
-+                              children: [
-+                                Text(
-+                                  '进入桌面',
-+                                  style: TextStyle(
-+                                    color: Colors.white,
-+                                    fontSize: 16,
-+                                    fontWeight: FontWeight.w500,
-+                                    letterSpacing: 0.5,
-+                                  ),
-+                                ),
-+                                SizedBox(width: 8),
-+                                Icon(Icons.arrow_forward_rounded,
-+                                    color: Colors.white, size: 18),
-+                              ],
-+                            ),
-+                          ),
-+                        ),
-+                      ],
-+                    ),
-+                  ),
-+                ),
-+                Container(
-+                  height: 54,
-+                  color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+                  child: Row(
-+                    children: [
-+                      Expanded(
-+                        child: _HeroActionItem(
-+                          icon: Icons.drive_file_move_outlined,
-+                          label: '文件传输',
-+                          isDark: isDark,
-+                          onTap: () => _connectTrusted(device, isFileTransfer: true),
-+                        ),
-+                      ),
-+                      _verticalThinDivider(dividerColor),
-+                      Expanded(
-+                        child: _HeroActionItem(
-+                          icon: Icons.terminal_rounded,
-+                          label: '终端',
-+                          isDark: isDark,
-+                          onTap: () => _connectTrusted(device, isTerminal: true),
-+                        ),
-+                      ),
-+                      _verticalThinDivider(dividerColor),
-+                      Expanded(
-+                        child: _HeroActionItem(
-+                          icon: Icons.vpn_key_outlined,
-+                          label: '凭证设置',
-+                          isDark: isDark,
-+                          onTap: () => _showTrustDeviceDialog(
-+                            initialId: device.id,
-+                            initialAlias: device.alias,
-+                            initialPassword: device.password,
-+                            isEdit: true,
-+                          ),
-+                        ),
-+                      ),
-+                      _verticalThinDivider(dividerColor),
-+                      SizedBox(
-+                        width: 64,
-+                        child: Tooltip(
-+                          message: '更多工具',
-+                          child: InkWell(
-+                            onTap: () => _showMoreToolsModal(device),
-+                            child: Center(
-+                              child: Icon(
-+                                Icons.grid_view_outlined,
-+                                size: 20,
-+                                color: isDark
-+                                    ? const Color(0xFFCBD5E1)
-+                                    : const Color(0xFF333B48),
-+                              ),
-+                            ),
-+                          ),
-+                        ),
-+                      ),
-+                    ],
-+                  ),
-+                ),
-+              ],
-+            ),
-+          ),
-+        ],
-+      ),
-+    );
-+  }
-+
-+  Widget _verticalThinDivider(Color color) =>
-+      Container(width: 1, height: 22, color: color);
-+
-+  /// Page B: All Trusted Devices Grid
-+  Widget _buildAllDevicesPage(
-+      BuildContext context, bool isDark, Color dividerColor) {
-+    final q = _allSearchCtrl.text.trim().toLowerCase();
-+    final filtered = _trustedDevices.where((d) {
-+      if (q.isEmpty) return true;
-+      return d.id.toLowerCase().contains(q) ||
-+          d.alias.toLowerCase().contains(q) ||
-+          _trustedDisplayName(d).toLowerCase().contains(q);
-+    }).toList();
-+
-+    return Padding(
-+      padding: const EdgeInsets.fromLTRB(28, 24, 28, 24),
-+      child: Column(
-+        crossAxisAlignment: CrossAxisAlignment.start,
-+        children: [
-+          LayoutBuilder(
-+            builder: (ctx, box) {
-+              final isNarrow = box.maxWidth < 580;
-+              final titleBlock = Column(
-+                crossAxisAlignment: CrossAxisAlignment.start,
-+                children: [
-+                  Text(
-+                    '全部设备',
-+                    style: TextStyle(
-+                      fontSize: 22,
-+                      fontWeight: FontWeight.w700,
-+                      color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
-+                    ),
-+                  ),
-+                  const SizedBox(height: 2),
-+                  Text(
-+                    '已信任的设备将永久记录在这里，随时一键进入桌面',
-+                    style: TextStyle(
-+                      fontSize: 12.5,
-+                      color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
-+                    ),
-+                  ),
-+                ],
-+              );
-+              final searchBox = SizedBox(
-+                width: isNarrow ? double.infinity : 185,
-+                height: 36,
-+                child: TextField(
-+                  controller: _allSearchCtrl,
-+                  onChanged: (_) => setState(() {}),
-+                  style: const TextStyle(fontSize: 13),
-+                  decoration: const InputDecoration(
-+                    hintText: '搜索设备名称或 ID',
-+                    prefixIcon: Icon(Icons.search_rounded, size: 18),
-+                    contentPadding: EdgeInsets.symmetric(vertical: 0, horizontal: 10),
-+                  ),
-+                ),
-+              );
-+              final addBtn = SizedBox(
-+                height: 36,
-+                child: ElevatedButton.icon(
-+                  onPressed: () => _showTrustDeviceDialog(),
-+                  icon: const Icon(Icons.verified_user_outlined, size: 16),
-+                  label: const Text('添加信任设备', style: TextStyle(fontSize: 13)),
-+                  style: ElevatedButton.styleFrom(
-+                    backgroundColor: const Color(0xFF2B73FF),
-+                    foregroundColor: Colors.white,
-+                    elevation: 0,
-+                    padding: const EdgeInsets.symmetric(horizontal: 14),
-+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-+                  ),
-+                ),
-+              );
-+              if (isNarrow) {
-+                return Column(
-+                  crossAxisAlignment: CrossAxisAlignment.start,
-+                  children: [
-+                    Row(
-+                      children: [
-+                        Expanded(child: titleBlock),
-+                        const SizedBox(width: 10),
-+                        addBtn,
-+                      ],
-+                    ),
-+                    const SizedBox(height: 12),
-+                    searchBox,
-+                  ],
-+                );
-+              }
-+              return Row(
-+                children: [
-+                  Expanded(child: titleBlock),
-+                  const SizedBox(width: 12),
-+                  searchBox,
-+                  const SizedBox(width: 10),
-+                  addBtn,
-+                ],
-+              );
-+            },
-+          ),
-+          const SizedBox(height: 20),
-+          Expanded(
-+            child: filtered.isEmpty
-+                ? _buildEmptyState(
-+                    '暂无已信任设备',
-+                    '点击右上角「添加信任设备」，或在「开始协助」最近连接中点击盾牌图标即可永久信任',
-+                    isDark,
-+                  )
-+                : GridView.builder(
-+                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-+                      maxCrossAxisExtent: 270,
-+                      mainAxisExtent: 136,
-+                      crossAxisSpacing: 16,
-+                      mainAxisSpacing: 16,
-+                    ),
-+                    itemCount: filtered.length,
-+                    itemBuilder: (_, idx) =>
-+                        _buildTrustedGridCard(filtered[idx], isDark, dividerColor),
-+                  ),
-+          ),
-+        ],
-+      ),
-+    );
-+  }
-+
-+  Widget _buildTrustedGridCard(
-+      _TrustedDevice device, bool isDark, Color dividerColor) {
-+    final online = _isPeerOnline(device.id);
-+    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-+
-+    return InkWell(
-+      onTap: () => _shell.openDevice(device.id),
-+      borderRadius: BorderRadius.circular(12),
-+      child: Container(
-+        padding: const EdgeInsets.all(14),
-+        decoration: BoxDecoration(
-+          color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+          borderRadius: BorderRadius.circular(12),
-+          border: Border.all(color: dividerColor),
-+        ),
-+        child: Column(
-+          crossAxisAlignment: CrossAxisAlignment.start,
-+          children: [
-+            Row(
-+              children: [
-+                Container(
-+                  width: 32,
-+                  height: 32,
-+                  decoration: BoxDecoration(
-+                    color: online
-+                        ? const Color(0xFF2B73FF)
-+                        : (isDark ? const Color(0xFF3A4150) : const Color(0xFFA9B1BC)),
-+                    borderRadius: BorderRadius.circular(8),
-+                  ),
-+                  child: const Icon(Icons.desktop_windows_rounded,
-+                      color: Colors.white, size: 17),
-+                ),
-+                const SizedBox(width: 10),
-+                Expanded(
-+                  child: Column(
-+                    crossAxisAlignment: CrossAxisAlignment.start,
-+                    children: [
-+                      Text(
-+                        _trustedDisplayName(device),
-+                        overflow: TextOverflow.ellipsis,
-+                        style: TextStyle(
-+                          fontSize: 14,
-+                          fontWeight: FontWeight.w600,
-+                          color: titleColor,
-+                        ),
-+                      ),
-+                      Text(
-+                        '${_formatId(device.id)} · ${online ? "在线" : "离线"}',
-+                        style: TextStyle(
-+                          fontSize: 11.5,
-+                          color: online ? const Color(0xFF22C55E) : subColor,
-+                        ),
-+                      ),
-+                    ],
-+                  ),
-+                ),
-+                PopupMenuButton<String>(
-+                  padding: EdgeInsets.zero,
-+                  icon: Icon(Icons.more_horiz_rounded, size: 18, color: subColor),
-+                  onSelected: (v) {
-+                    if (v == 'edit') {
-+                      _showTrustDeviceDialog(
-+                        initialId: device.id,
-+                        initialAlias: device.alias,
-+                        initialPassword: device.password,
-+                        isEdit: true,
-+                      );
-+                    } else if (v == 'remove') {
-+                      _removeTrustedDevice(device.id);
-+                    }
-+                  },
-+                  itemBuilder: (_) => const [
-+                    PopupMenuItem(value: 'edit', child: Text('编辑备注与密码')),
-+                    PopupMenuItem(value: 'remove', child: Text('取消信任')),
-+                  ],
-+                ),
-+              ],
-+            ),
-+            const Spacer(),
-+            Row(
-+              children: [
-+                Expanded(
-+                  child: SizedBox(
-+                    height: 32,
-+                    child: ElevatedButton(
-+                      onPressed: () => _connectTrusted(device),
-+                      style: ElevatedButton.styleFrom(
-+                        backgroundColor: const Color(0xFF2B73FF),
-+                        foregroundColor: Colors.white,
-+                        elevation: 0,
-+                        padding: EdgeInsets.zero,
-+                        shape: RoundedRectangleBorder(
-+                            borderRadius: BorderRadius.circular(6)),
-+                      ),
-+                      child: const Text('进入桌面', style: TextStyle(fontSize: 12.5)),
-+                    ),
-+                  ),
-+                ),
-+                const SizedBox(width: 8),
-+                SizedBox(
-+                  height: 32,
-+                  width: 34,
-+                  child: OutlinedButton(
-+                    onPressed: () => _connectTrusted(device, isFileTransfer: true),
-+                    style: OutlinedButton.styleFrom(
-+                      padding: EdgeInsets.zero,
-+                      side: BorderSide(color: dividerColor),
-+                      shape: RoundedRectangleBorder(
-+                          borderRadius: BorderRadius.circular(6)),
-+                    ),
-+                    child: Icon(Icons.drive_file_move_outlined, size: 16, color: subColor),
-+                  ),
-+                ),
-+              ],
-+            ),
-+          ],
-+        ),
-+      ),
-+    );
-+  }
-+
-+  /// Page C: Remote Assist (Screenshots 4 & 5 exact structure, uses AnimatedBuilder)
-+  Widget _buildAssistPage(
-+      BuildContext context, bool isDark, Color dividerColor) {
-+    final cardBg = isDark ? const Color(0xFF1B1E26) : Colors.white;
-+    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-+    final canConnect = _partnerIdCtrl.text.trim().isNotEmpty;
-+
-+    return AnimatedBuilder(
-+      animation: gFFI.serverModel,
-+      builder: (ctx, _) {
-+        final serverModel = gFFI.serverModel;
-+        final rawId = serverModel.serverId.text;
-+        final rawPwd = serverModel.serverPasswd.text;
-+        final method = serverModel.verificationMethod;
-+        final isPermanentOnly = method == kUsePermanentPassword;
-+
-+        return SingleChildScrollView(
-+          padding: const EdgeInsets.fromLTRB(28, 24, 28, 28),
-+          child: Column(
-+            crossAxisAlignment: CrossAxisAlignment.start,
-+            children: [
-+              Text(
-+                '远程协助',
-+                style: TextStyle(
-+                  fontSize: 22,
-+                  fontWeight: FontWeight.w700,
-+                  color: titleColor,
-+                ),
-+              ),
-+              const SizedBox(height: 18),
-+              // Card 1: 本设备
-+              Container(
-+                width: double.infinity,
-+                decoration: BoxDecoration(
-+                  color: cardBg,
-+                  borderRadius: BorderRadius.circular(12),
-+                  border: Border.all(color: dividerColor),
-+                ),
-+                child: Column(
-+                  children: [
-+                    Padding(
-+                      padding: const EdgeInsets.fromLTRB(22, 14, 20, 14),
-+                      child: Row(
-+                        children: [
-+                          Text(
-+                            '本设备',
-+                            style: TextStyle(
-+                              fontSize: 16,
-+                              fontWeight: FontWeight.w600,
-+                              color: titleColor,
-+                            ),
-+                          ),
-+                          const Spacer(),
-+                          Text(
-+                            '允许他人远程协助',
-+                            style: TextStyle(fontSize: 13, color: subColor),
-+                          ),
-+                          const SizedBox(width: 10),
-+                          Switch(
-+                            value: _allowRemoteAssist,
-+                            activeColor: Colors.white,
-+                            activeTrackColor: const Color(0xFF2B73FF),
-+                            onChanged: (v) async {
-+                              setState(() => _allowRemoteAssist = v);
-+                              await bind.mainSetOption(
-+                                  key: kOptionStopService, value: v ? '' : 'Y');
-+                              if (v) {
-+                                gFFI.serverModel.startService();
-+                              } else {
-+                                gFFI.serverModel.stopService();
-+                              }
-+                            },
-+                          ),
-+                        ],
-+                      ),
-+                    ),
-+                    Divider(height: 1, color: dividerColor),
-+                    Padding(
-+                      padding: const EdgeInsets.fromLTRB(22, 20, 20, 22),
-+                      child: LayoutBuilder(
-+                        builder: (ctx, box) {
-+                          final isCompact = box.maxWidth < 580;
-+
-+                          final idSection = Column(
-+                            crossAxisAlignment: CrossAxisAlignment.start,
-+                            children: [
-+                              Text('本设备ID',
-+                                  style: TextStyle(fontSize: 12.5, color: subColor)),
-+                              const SizedBox(height: 10),
-+                              InkWell(
-+                                onTap: () {
-+                                  final clean = rawId.replaceAll(' ', '');
-+                                  if (clean.isNotEmpty) {
-+                                    Clipboard.setData(ClipboardData(text: clean));
-+                                    _toast('已复制设备 ID');
-+                                  }
-+                                },
-+                                borderRadius: BorderRadius.circular(6),
-+                                child: FittedBox(
-+                                  fit: BoxFit.scaleDown,
-+                                  alignment: Alignment.centerLeft,
-+                                  child: Text(
-+                                    _allowRemoteAssist ? _formatId(rawId) : '--- --- ---',
-+                                    maxLines: 1,
-+                                    softWrap: false,
-+                                    style: TextStyle(
-+                                      fontSize: 23,
-+                                      fontWeight: FontWeight.w700,
-+                                      letterSpacing: 0.8,
-+                                      color: titleColor,
-+                                    ),
-+                                  ),
-+                                ),
-+                              ),
-+                            ],
-+                          );
-+
-+                          final pwdSection = Column(
-+                            crossAxisAlignment: CrossAxisAlignment.start,
-+                            children: [
-+                              Wrap(
-+                                crossAxisAlignment: WrapCrossAlignment.center,
-+                                spacing: 4,
-+                                runSpacing: 6,
-+                                children: [
-+                                  Text('验证方式：',
-+                                      style: TextStyle(fontSize: 12.5, color: subColor)),
-+                                  _buildVerificationDropdown(
-+                                    method: method,
-+                                    isDark: isDark,
-+                                    dividerColor: dividerColor,
-+                                    onSelected: (v) async {
-+                                      await serverModel.setVerificationMethod(v);
-+                                      if (v != kUseTemporaryPassword && mounted) {
-+                                        _toast('已切换为${_verificationLabel(v)}');
-+                                      }
-+                                    },
-+                                  ),
-+                                ],
-+                              ),
-+                              const SizedBox(height: 8),
-+                              Wrap(
-+                                crossAxisAlignment: WrapCrossAlignment.center,
-+                                spacing: 4,
-+                                runSpacing: 8,
-+                                children: [
-+                                  ConstrainedBox(
-+                                    constraints: const BoxConstraints(minWidth: 112),
-+                                    child: Text(
-+                                      !_allowRemoteAssist
-+                                          ? '--------'
-+                                          : (isPermanentOnly
-+                                              ? '已启用永久密码'
-+                                              : (_showPassword
-+                                                  ? (rawPwd.isEmpty ? '--------' : rawPwd)
-+                                                  : '••••••••')),
-+                                      maxLines: 1,
-+                                      softWrap: false,
-+                                      style: TextStyle(
-+                                        fontSize: isPermanentOnly ? 15.5 : 21,
-+                                        fontWeight: FontWeight.w700,
-+                                        letterSpacing:
-+                                            (!isPermanentOnly && !_showPassword) ? 2.0 : 0.6,
-+                                        color: titleColor,
-+                                      ),
-+                                    ),
-+                                  ),
-+                                  if (!isPermanentOnly)
-+                                    IconButton(
-+                                      tooltip: _showPassword ? '隐藏验证码' : '显示验证码',
-+                                      constraints: const BoxConstraints(
-+                                          minWidth: 32, minHeight: 32),
-+                                      padding: EdgeInsets.zero,
-+                                      icon: Icon(
-+                                        _showPassword
-+                                            ? Icons.visibility_off_outlined
-+                                            : Icons.visibility_outlined,
-+                                        size: 19,
-+                                        color: subColor,
-+                                      ),
-+                                      splashRadius: 16,
-+                                      onPressed: () => setState(
-+                                          () => _showPassword = !_showPassword),
-+                                    ),
-+                                  if (!isPermanentOnly)
-+                                    IconButton(
-+                                      tooltip: '刷新临时验证码',
-+                                      constraints: const BoxConstraints(
-+                                          minWidth: 32, minHeight: 32),
-+                                      padding: EdgeInsets.zero,
-+                                      icon: Icon(Icons.refresh_rounded,
-+                                          size: 19, color: subColor),
-+                                      splashRadius: 16,
-+                                      onPressed: () {
-+                                        bind.mainUpdateTemporaryPassword();
-+                                        _toast('已刷新临时验证码');
-+                                      },
-+                                    ),
-+                                  IconButton(
-+                                    tooltip: '设置永久/自定义密码',
-+                                    constraints: const BoxConstraints(
-+                                        minWidth: 32, minHeight: 32),
-+                                    padding: EdgeInsets.zero,
-+                                    icon: Icon(Icons.vpn_key_outlined,
-+                                        size: 19, color: subColor),
-+                                    splashRadius: 16,
-+                                    onPressed: _showSetPermanentPasswordDialog,
-+                                  ),
-+                                  const SizedBox(width: 4),
-+                                  SizedBox(
-+                                    height: 34,
-+                                    child: OutlinedButton(
-+                                      onPressed: () {
-+                                        final cleanId = rawId.replaceAll(' ', '');
-+                                        if (cleanId.isEmpty) return;
-+                                        final text = isPermanentOnly
-+                                            ? 'RemotoControl 设备ID: $cleanId（请使用自定义永久密码连接）'
-+                                            : 'RemotoControl 设备ID: $cleanId\n临时验证码: $rawPwd';
-+                                        Clipboard.setData(ClipboardData(text: text));
-+                                        _toast('已复制设备 ID 和验证码');
-+                                      },
-+                                      style: OutlinedButton.styleFrom(
-+                                        foregroundColor: titleColor,
-+                                        side: BorderSide(color: dividerColor),
-+                                        shape: RoundedRectangleBorder(
-+                                            borderRadius: BorderRadius.circular(8)),
-+                                        padding:
-+                                            const EdgeInsets.symmetric(horizontal: 14),
-+                                      ),
-+                                      child: const Text('复制并分享',
-+                                          style: TextStyle(fontSize: 13)),
-+                                    ),
-+                                  ),
-+                                ],
-+                              ),
-+                              const SizedBox(height: 6),
-+                              Wrap(
-+                                spacing: 14,
-+                                runSpacing: 4,
-+                                children: [
-+                                  Text(
-+                                    isPermanentOnly
-+                                        ? '使用固定密码随时连接'
-+                                        : '每次远控结束刷新',
-+                                    style: TextStyle(fontSize: 11.5, color: subColor),
-+                                  ),
-+                                  InkWell(
-+                                    onTap: _showSetPermanentPasswordDialog,
-+                                    child: const Text(
-+                                      '设置永久密码',
-+                                      style: TextStyle(
-+                                        fontSize: 11.5,
-+                                        color: Color(0xFF2B73FF),
-+                                        fontWeight: FontWeight.w500,
-+                                      ),
-+                                    ),
-+                                  ),
-+                                ],
-+                              ),
-+                            ],
-+                          );
-+
-+                          if (isCompact) {
-+                            return Column(
-+                              crossAxisAlignment: CrossAxisAlignment.start,
-+                              children: [
-+                                idSection,
-+                                const SizedBox(height: 16),
-+                                Divider(height: 1, color: dividerColor),
-+                                const SizedBox(height: 14),
-+                                pwdSection,
-+                              ],
-+                            );
-+                          }
-+
-+                          return Row(
-+                            crossAxisAlignment: CrossAxisAlignment.start,
-+                            children: [
-+                              Expanded(flex: 4, child: idSection),
-+                              const SizedBox(width: 18),
-+                              Expanded(flex: 7, child: pwdSection),
-+                            ],
-+                          );
-+                        },
-+                      ),
-+                    ),
-+                  ],
-+                ),
-+              ),
-+              const SizedBox(height: 18),
-+              // Card 2: 远控伙伴设备
-+              Container(
-+                width: double.infinity,
-+                padding: const EdgeInsets.fromLTRB(22, 18, 22, 22),
-+                decoration: BoxDecoration(
-+                  color: cardBg,
-+                  borderRadius: BorderRadius.circular(12),
-+                  border: Border.all(color: dividerColor),
-+                ),
-+                child: Column(
-+                  crossAxisAlignment: CrossAxisAlignment.start,
-+                  children: [
-+                    Text(
-+                      '远控伙伴设备',
-+                      style: TextStyle(
-+                        fontSize: 16,
-+                        fontWeight: FontWeight.w600,
-+                        color: titleColor,
-+                      ),
-+                    ),
-+                    const SizedBox(height: 6),
-+                    Text(
-+                      '通过其他设备的【设备ID】及【设备验证码】启动远程控制',
-+                      style: TextStyle(fontSize: 12.5, color: subColor),
-+                    ),
-+                    const SizedBox(height: 18),
-+                    Divider(height: 1, color: dividerColor),
-+                    const SizedBox(height: 18),
-+                    Text('伙伴的设备ID', style: TextStyle(fontSize: 13, color: subColor)),
-+                    const SizedBox(height: 10),
-+                    Row(
-+                      children: [
-+                        SizedBox(
-+                          width: 240,
-+                          height: 38,
-+                          child: TextField(
-+                            controller: _partnerIdCtrl,
-+                            onChanged: (_) => setState(() {}),
-+                            onSubmitted: (v) {
-+                              final id = v.replaceAll(' ', '').trim();
-+                              if (id.isNotEmpty) connect(context, id);
-+                            },
-+                            style: const TextStyle(fontSize: 14),
-+                            decoration: InputDecoration(
-+                              hintText: '请输入设备ID',
-+                              contentPadding: const EdgeInsets.symmetric(
-+                                  horizontal: 12, vertical: 0),
-+                              border: OutlineInputBorder(
-+                                borderRadius: BorderRadius.circular(8),
-+                              ),
-+                            ),
-+                          ),
-+                        ),
-+                        const SizedBox(width: 12),
-+                        SizedBox(
-+                          width: 116,
-+                          height: 38,
-+                          child: ElevatedButton(
-+                            onPressed: canConnect
-+                                ? () {
-+                                    final id =
-+                                        _partnerIdCtrl.text.replaceAll(' ', '').trim();
-+                                    if (id.isNotEmpty) connect(context, id);
-+                                  }
-+                                : null,
-+                            style: ElevatedButton.styleFrom(
-+                              backgroundColor: const Color(0xFF2B73FF),
-+                              disabledBackgroundColor: isDark
-+                                  ? const Color(0xFF2C313C)
-+                                  : const Color(0xFFC9CDD4),
-+                              foregroundColor: Colors.white,
-+                              disabledForegroundColor: Colors.white,
-+                              elevation: 0,
-+                              shape: RoundedRectangleBorder(
-+                                  borderRadius: BorderRadius.circular(8)),
-+                            ),
-+                            child: const Text('连接',
-+                                style:
-+                                    TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-+                          ),
-+                        ),
-+                      ],
-+                    ),
-+                    const SizedBox(height: 22),
-+                    Divider(height: 1, color: dividerColor),
-+                    const SizedBox(height: 16),
-+                    Row(
-+                      children: [
-+                        Text(
-+                          '最近连接',
-+                          style: TextStyle(
-+                            fontSize: 13.5,
-+                            fontWeight: FontWeight.w500,
-+                            color: titleColor,
-+                          ),
-+                        ),
-+                        const Spacer(),
-+                        if (_recentPeers.peers.isNotEmpty)
-+                          InkWell(
-+                            onTap: _clearAllRecent,
-+                            borderRadius: BorderRadius.circular(6),
-+                            child: Padding(
-+                              padding: const EdgeInsets.symmetric(
-+                                  horizontal: 6, vertical: 4),
-+                              child: Row(
-+                                mainAxisSize: MainAxisSize.min,
-+                                children: [
-+                                  Icon(Icons.delete_outline_rounded,
-+                                      size: 15, color: subColor),
-+                                  const SizedBox(width: 4),
-+                                  Text('清除记录',
-+                                      style: TextStyle(fontSize: 12.5, color: subColor)),
-+                                ],
-+                              ),
-+                            ),
-+                          ),
-+                      ],
-+                    ),
-+                    const SizedBox(height: 12),
-+                    if (_recentPeers.peers.isEmpty)
-+                      Padding(
-+                        padding: const EdgeInsets.symmetric(vertical: 14),
-+                        child: Text('暂无最近连接记录',
-+                            style: TextStyle(fontSize: 12.5, color: subColor)),
-+                      )
-+                    else
-+                      Wrap(
-+                        spacing: 12,
-+                        runSpacing: 10,
-+                        children: _recentPeers.peers.take(12).map((peer) {
-+                          final trusted = _isTrusted(peer.id);
-+                          return Container(
-+                            width: 162,
-+                            height: 36,
-+                            padding: const EdgeInsets.symmetric(horizontal: 10),
-+                            decoration: BoxDecoration(
-+                              color: isDark ? const Color(0xFF161920) : Colors.white,
-+                              borderRadius: BorderRadius.circular(8),
-+                              border: Border.all(color: dividerColor),
-+                            ),
-+                            child: Row(
-+                              children: [
-+                                Tooltip(
-+                                  message: trusted ? '已信任设备' : '信任并永久添加到「我的设备」',
-+                                  child: InkWell(
-+                                    onTap: () {
-+                                      if (trusted) {
-+                                        _shell.openDevice(peer.id);
-+                                      } else {
-+                                        _showTrustDeviceDialog(
-+                                          initialId: peer.id,
-+                                          initialAlias: peer.alias.isNotEmpty
-+                                              ? peer.alias
-+                                              : peer.hostname,
-+                                        );
-+                                      }
-+                                    },
-+                                    child: Icon(
-+                                      trusted
-+                                          ? Icons.verified_user_rounded
-+                                          : Icons.verified_user_outlined,
-+                                      size: 16,
-+                                      color: trusted
-+                                          ? const Color(0xFF2B73FF)
-+                                          : subColor,
-+                                    ),
-+                                  ),
-+                                ),
-+                                const SizedBox(width: 6),
-+                                Expanded(
-+                                  child: InkWell(
-+                                    onTap: () {
-+                                      final t = _findTrusted(peer.id);
-+                                      if (t != null) {
-+                                        _connectTrusted(t);
-+                                      } else {
-+                                        connect(context, peer.id);
-+                                      }
-+                                    },
-+                                    child: Text(
-+                                      peer.alias.isNotEmpty ? peer.alias : peer.id,
-+                                      overflow: TextOverflow.ellipsis,
-+                                      style: TextStyle(fontSize: 13, color: titleColor),
-+                                    ),
-+                                  ),
-+                                ),
-+                                InkWell(
-+                                  onTap: () => _removeRecentPeer(peer.id),
-+                                  child: Icon(Icons.close_rounded,
-+                                      size: 15, color: subColor),
-+                                ),
-+                              ],
-+                            ),
-+                          );
-+                        }).toList(),
-+                      ),
-+                  ],
-+                ),
-+              ),
-+            ],
-+          ),
-+        );
-+      },
-+    );
-+  }
-+
-+  Widget _buildVerificationDropdown({
-+    required String method,
-+    required bool isDark,
-+    required Color dividerColor,
-+    required Future<void> Function(String) onSelected,
-+  }) {
-+    final bg = isDark ? const Color(0xFF232834) : const Color(0xFFF3F5F8);
-+    final fg = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    return PopupMenuButton<String>(
-+      tooltip: '切换验证方式',
-+      offset: const Offset(0, 32),
-+      shape: RoundedRectangleBorder(
-+        borderRadius: BorderRadius.circular(10),
-+        side: BorderSide(color: dividerColor),
-+      ),
-+      color: isDark ? const Color(0xFF1E222B) : Colors.white,
-+      onSelected: onSelected,
-+      itemBuilder: (_) => [
-+        _verificationMenuItem(kUseTemporaryPassword, '仅使用临时验证码', method),
-+        _verificationMenuItem(kUsePermanentPassword, '仅使用自定义验证码', method),
-+        _verificationMenuItem(kUseBothPasswords, '同时使用两种验证码', method),
-+      ],
-+      child: Container(
-+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-+        decoration: BoxDecoration(
-+          color: bg,
-+          borderRadius: BorderRadius.circular(6),
-+        ),
-+        child: Row(
-+          mainAxisSize: MainAxisSize.min,
-+          children: [
-+            Text(
-+              _verificationLabel(method),
-+              style: TextStyle(fontSize: 12.5, color: fg),
-+            ),
-+            const SizedBox(width: 4),
-+            Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: fg),
-+          ],
-+        ),
-+      ),
-+    );
-+  }
-+
-+  PopupMenuItem<String> _verificationMenuItem(
-+      String value, String label, String current) {
-+    final active = value == current;
-+    return PopupMenuItem<String>(
-+      value: value,
-+      child: Row(
-+        children: [
-+          Container(
-+            width: 6,
-+            height: 6,
-+            decoration: BoxDecoration(
-+              shape: BoxShape.circle,
-+              color: active ? const Color(0xFF2B73FF) : Colors.transparent,
-+            ),
-+          ),
-+          const SizedBox(width: 8),
-+          Text(
-+            label,
-+            style: TextStyle(
-+              fontSize: 13.5,
-+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-+              color: active ? const Color(0xFF2B73FF) : null,
-+            ),
-+          ),
-+        ],
-+      ),
-+    );
-+  }
-+
-+  Widget _buildEmptyState(String title, String subtitle, bool isDark) {
-+    return Center(
-+      child: Column(
-+        mainAxisSize: MainAxisSize.min,
-+        children: [
-+          Container(
-+            width: 84,
-+            height: 84,
-+            decoration: BoxDecoration(
-+              color: isDark ? const Color(0xFF1E293B) : const Color(0xFFEAF3FF),
-+              borderRadius: BorderRadius.circular(22),
-+            ),
-+            child: const Icon(
-+              Icons.verified_user_outlined,
-+              size: 40,
-+              color: Color(0xFF60A5FA),
-+            ),
-+          ),
-+          const SizedBox(height: 16),
-+          Text(
-+            title,
-+            style: TextStyle(
-+              fontSize: 15,
-+              fontWeight: FontWeight.w500,
-+              color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4E5969),
-+            ),
-+          ),
-+          if (subtitle.isNotEmpty) ...[
-+            const SizedBox(height: 6),
-+            Text(
-+              subtitle,
-+              style: TextStyle(
-+                fontSize: 12.5,
-+                color: isDark ? const Color(0xFF6B7280) : const Color(0xFF86909C),
-+              ),
-+            ),
-+          ],
-+        ],
-+      ),
-+    );
-+  }
-+
-+  /// Page D: Settings (Screenshot 7 aligned)
-+  Widget _buildSettingsPage(
-+      BuildContext context, bool isDark, Color dividerColor) {
-+    const tabs = ['常规', '安全', '显示与画质', '网络', '关于'];
-+    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-+
-+    return Obx(() {
-+      final activeTab = _shell.settingsTabIndex.value.clamp(0, tabs.length - 1);
-+      return Padding(
-+        padding: const EdgeInsets.fromLTRB(36, 26, 36, 24),
-+        child: Column(
-+          crossAxisAlignment: CrossAxisAlignment.start,
-+          children: [
-+            Text(
-+              '设置',
-+              style: TextStyle(
-+                fontSize: 22,
-+                fontWeight: FontWeight.w700,
-+                color: titleColor,
-+              ),
-+            ),
-+            const SizedBox(height: 18),
-+            Row(
-+              children: List.generate(tabs.length, (i) {
-+                final selected = i == activeTab;
-+                return Padding(
-+                  padding: const EdgeInsets.only(right: 28),
-+                  child: InkWell(
-+                    onTap: () => _shell.settingsTabIndex.value = i,
-+                    borderRadius: BorderRadius.circular(4),
-+                    child: Column(
-+                      mainAxisSize: MainAxisSize.min,
-+                      children: [
-+                        Padding(
-+                          padding: const EdgeInsets.symmetric(vertical: 6),
-+                          child: Text(
-+                            tabs[i],
-+                            style: TextStyle(
-+                              fontSize: 14.5,
-+                              fontWeight:
-+                                  selected ? FontWeight.w600 : FontWeight.w400,
-+                              color: selected ? const Color(0xFF2B73FF) : subColor,
-+                            ),
-+                          ),
-+                        ),
-+                        Container(
-+                          width: 24,
-+                          height: 2.5,
-+                          decoration: BoxDecoration(
-+                            color: selected
-+                                ? const Color(0xFF2B73FF)
-+                                : Colors.transparent,
-+                            borderRadius: BorderRadius.circular(2),
-+                          ),
-+                        ),
-+                      ],
-+                    ),
-+                  ),
-+                );
-+              }),
-+            ),
-+            const SizedBox(height: 16),
-+            Expanded(
-+              child: activeTab == 1
-+                  ? _buildSecuritySettingsView(isDark, dividerColor)
-+                  : ListView(
-+                      children: [
-+                        if (activeTab == 0)
-+                          ..._buildGeneralSettings(isDark, dividerColor),
-+                        if (activeTab == 2)
-+                          ..._buildDisplaySettings(isDark, dividerColor),
-+                        if (activeTab == 3)
-+                          ..._buildNetworkSettings(isDark, dividerColor),
-+                        if (activeTab == 4)
-+                          ..._buildAboutSettings(isDark, dividerColor),
-+                      ],
-+                    ),
-+            ),
-+          ],
-+        ),
-+      );
-+    });
-+  }
-+
-+  List<Widget> _buildGeneralSettings(bool isDark, Color dividerColor) {
-+    final themePref = MyTheme.getThemeModePreference();
-+    final currentLang = bind.mainGetLocalOption(key: kCommConfKeyLang);
-+    final langKey = (currentLang == 'en') ? 'en' : 'zh-cn';
-+    final autoUpdate = bind.mainGetLocalOption(key: 'remoto-auto-update') != 'N';
-+    final hwcodec = bind.mainGetOptionSync(key: kOptionEnableHwcodec) != 'N';
-+    final closeActionRaw = bind.mainGetLocalOption(key: _kCloseActionKey);
-+    final closeAction = (closeActionRaw == 'tray' || closeActionRaw == 'exit')
-+        ? closeActionRaw
-+        : '';
-+
-+    return [
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.close_fullscreen_rounded,
-+        title: '关闭主窗口时',
-+        subtitle: '选择点击右上角关闭按钮时的默认行为',
-+        trailing: _SegmentedPills<String>(
-+          isDark: isDark,
-+          value: closeAction,
-+          items: const {
-+            '': '每次询问',
-+            'tray': '最小化托盘',
-+            'exit': '直接退出',
-+          },
-+          onChanged: (v) async {
-+            await bind.mainSetLocalOption(key: _kCloseActionKey, value: v);
-+            if (mounted) setState(() {});
-+          },
-+        ),
-+      ),
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.palette_outlined,
-+        title: '外观主题',
-+        subtitle: '默认浅色风格，也可切换深色或跟随系统',
-+        trailing: _SegmentedPills<ThemeMode>(
-+          isDark: isDark,
-+          value: themePref,
-+          items: const {
-+            ThemeMode.light: '浅色',
-+            ThemeMode.dark: '深色',
-+            ThemeMode.system: '跟随系统',
-+          },
-+          onChanged: (m) async {
-+            await MyTheme.changeDarkMode(m);
-+            if (mounted) setState(() {});
-+          },
-+        ),
-+      ),
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.translate_rounded,
-+        title: '界面语言',
-+        subtitle: '仅保留简体中文与 English',
-+        trailing: _SegmentedPills<String>(
-+          isDark: isDark,
-+          value: langKey,
-+          items: const {'zh-cn': '简体中文', 'en': 'English'},
-+          onChanged: (key) async {
-+            await bind.mainSetLocalOption(key: kCommConfKeyLang, value: key);
-+            reloadAllWindows();
-+            bind.mainChangeLanguage(lang: key);
-+            if (mounted) setState(() {});
-+          },
-+        ),
-+      ),
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.system_update_alt_rounded,
-+        title: '启动时自动检查更新',
-+        subtitle: '检测到新版本时弹窗提示，支持一键静默覆盖重启',
-+        trailing: Switch(
-+          value: autoUpdate,
-+          activeColor: Colors.white,
-+          activeTrackColor: const Color(0xFF2B73FF),
-+          onChanged: (v) async {
-+            await bind.mainSetLocalOption(
-+                key: 'remoto-auto-update', value: v ? 'Y' : 'N');
-+            if (mounted) setState(() {});
-+          },
-+        ),
-+      ),
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.memory_rounded,
-+        title: '硬件编解码加速',
-+        subtitle: '开启 GPU 硬件编解码以降低延迟并稳定 60/120 FPS',
-+        trailing: Switch(
-+          value: hwcodec,
-+          activeColor: Colors.white,
-+          activeTrackColor: const Color(0xFF2B73FF),
-+          onChanged: (v) async {
-+            await bind.mainSetOption(
-+                key: kOptionEnableHwcodec, value: v ? 'Y' : 'N');
-+            if (mounted) setState(() {});
-+          },
-+        ),
-+      ),
-+    ];
-+  }
-+
-+  /// Security Settings Tab (Screenshot 7 exact alignment, uses AnimatedBuilder)
-+  Widget _buildSecuritySettingsView(bool isDark, Color dividerColor) {
-+    final allowFileTransfer =
-+        bind.mainGetOptionSync(key: kOptionEnableFileTransfer) != 'N';
-+    final allowClipboard =
-+        bind.mainGetOptionSync(key: kOptionEnableClipboard) != 'N';
-+
-+    return AnimatedBuilder(
-+      animation: gFFI.serverModel,
-+      builder: (ctx, _) {
-+        final serverModel = gFFI.serverModel;
-+        final method = serverModel.verificationMethod;
-+
-+        return ListView(
-+          children: [
-+            _SettingsCard(
-+              isDark: isDark,
-+              dividerColor: dividerColor,
-+              icon: Icons.hub_outlined,
-+              title: '允许他人远程协助',
-+              subtitle: '关闭后将暂停接收所有外部远程控制请求',
-+              trailing: Switch(
-+                value: _allowRemoteAssist,
-+                activeColor: Colors.white,
-+                activeTrackColor: const Color(0xFF2B73FF),
-+                onChanged: (v) async {
-+                  setState(() => _allowRemoteAssist = v);
-+                  await bind.mainSetOption(
-+                      key: kOptionStopService, value: v ? '' : 'Y');
-+                  if (v) {
-+                    gFFI.serverModel.startService();
-+                  } else {
-+                    gFFI.serverModel.stopService();
-+                  }
-+                },
-+              ),
-+            ),
-+            _SettingsCard(
-+              isDark: isDark,
-+              dividerColor: dividerColor,
-+              icon: Icons.verified_user_outlined,
-+              title: '远程协助验证方式',
-+              subtitle: '通过本机【设备 ID】和【验证码】连接时的密码策略',
-+              trailing: _buildVerificationDropdown(
-+                method: method,
-+                isDark: isDark,
-+                dividerColor: dividerColor,
-+                onSelected: (v) async {
-+                  await serverModel.setVerificationMethod(v);
-+                  if (mounted) setState(() {});
-+                },
-+              ),
-+            ),
-+            _SettingsCard(
-+              isDark: isDark,
-+              dividerColor: dividerColor,
-+              icon: Icons.lock_outline_rounded,
-+              title: '自定义永久验证码（固定密码）',
-+              subtitle: '设置后配合「信任设备」可随时一键免密无人值守连接本机',
-+              trailing: OutlinedButton(
-+                onPressed: _showSetPermanentPasswordDialog,
-+                style: OutlinedButton.styleFrom(
-+                  side: BorderSide(color: dividerColor),
-+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-+                ),
-+                child: const Text('设置永久密码', style: TextStyle(fontSize: 13)),
-+              ),
-+            ),
-+            _SettingsCard(
-+              isDark: isDark,
-+              dividerColor: dividerColor,
-+              icon: Icons.drive_file_move_outlined,
-+              title: '被远程协助时允许文件互传',
-+              subtitle: '开启后，可通过文件传输与主控端双向传输文件',
-+              trailing: Switch(
-+                value: allowFileTransfer,
-+                activeColor: Colors.white,
-+                activeTrackColor: const Color(0xFF2B73FF),
-+                onChanged: (v) async {
-+                  await bind.mainSetOption(
-+                      key: kOptionEnableFileTransfer, value: v ? 'Y' : 'N');
-+                  if (mounted) setState(() {});
-+                },
-+              ),
-+            ),
-+            _SettingsCard(
-+              isDark: isDark,
-+              dividerColor: dividerColor,
-+              icon: Icons.content_paste_outlined,
-+              title: '被远程协助时允许同步剪贴板',
-+              subtitle: '开启后，主控端与被控端可共享文字剪贴板内容',
-+              trailing: Switch(
-+                value: allowClipboard,
-+                activeColor: Colors.white,
-+                activeTrackColor: const Color(0xFF2B73FF),
-+                onChanged: (v) async {
-+                  await bind.mainSetOption(
-+                      key: kOptionEnableClipboard, value: v ? 'Y' : 'N');
-+                  if (mounted) setState(() {});
-+                },
-+              ),
-+            ),
-+          ],
-+        );
-+      },
-+    );
-+  }
-+
-+  Future<void> _showSetPermanentPasswordDialog() async {
-+    final pwdCtrl = TextEditingController();
-+    final confirmCtrl = TextEditingController();
-+    final ok = await showDialog<bool>(
-+      context: context,
-+      builder: (ctx) => AlertDialog(
-+        title: const Text('设置永久密码（自定义验证码）'),
-+        content: SizedBox(
-+          width: 340,
-+          child: Column(
-+            mainAxisSize: MainAxisSize.min,
-+            children: [
-+              TextField(
-+                controller: pwdCtrl,
-+                obscureText: true,
-+                autofocus: true,
-+                decoration: const InputDecoration(labelText: '新密码（至少 6 位）'),
-+              ),
-+              const SizedBox(height: 12),
-+              TextField(
-+                controller: confirmCtrl,
-+                obscureText: true,
-+                decoration: const InputDecoration(labelText: '确认新密码'),
-+              ),
-+            ],
-+          ),
-+        ),
-+        actions: [
-+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-+          ElevatedButton(
-+            onPressed: () => Navigator.pop(ctx, true),
-+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
-+            child: const Text('保存', style: TextStyle(color: Colors.white)),
-+          ),
-+        ],
-+      ),
-+    );
-+    if (ok == true) {
-+      final p1 = pwdCtrl.text;
-+      if (p1.length < 6) {
-+        _toast('密码长度不能少于 6 位');
-+        return;
-+      }
-+      if (p1 != confirmCtrl.text) {
-+        _toast('两次输入的密码不一致');
-+        return;
-+      }
-+      final res = await bind.mainSetPermanentPasswordWithResult(password: p1);
-+      if (res) {
-+        // Automatically enable permanent password if currently temporary-only.
-+        if (gFFI.serverModel.verificationMethod == kUseTemporaryPassword) {
-+          await gFFI.serverModel.setVerificationMethod(kUseBothPasswords);
-+        }
-+        _toast('永久密码已保存（已支持临时密码与永久密码同时使用）');
-+      } else {
-+        _toast('保存永久密码失败');
-+      }
-+    }
-+  }
-+
-+  List<Widget> _buildDisplaySettings(bool isDark, Color dividerColor) {
-+    final fpsRaw = bind.mainGetOptionSync(key: 'custom-fps');
-+    final parsedFps = int.tryParse(fpsRaw) ?? 60;
-+    final fpsTier = parsedFps <= 30 ? 30 : (parsedFps >= 100 ? 120 : 60);
-+
-+    final qualityRaw = bind.mainGetUserDefaultOption(key: kOptionImageQuality);
-+    final quality = qualityRaw.isEmpty ? kRemoteImageQualityBalanced : qualityRaw;
-+
-+    return [
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.speed_rounded,
-+        title: '目标帧率 (FPS)',
-+        subtitle: '默认 60 FPS 起步，弱网优先降码率保帧率，高刷屏可选 120 FPS',
-+        trailing: _SegmentedPills<int>(
-+          isDark: isDark,
-+          value: fpsTier,
-+          items: const {30: '30 FPS', 60: '60 FPS', 120: '120 FPS'},
-+          onChanged: (v) async {
-+            await bind.mainSetOption(key: 'custom-fps', value: '$v');
-+            if (mounted) setState(() {});
-+            _toast('目标帧率已设为 $v FPS');
-+          },
-+        ),
-+      ),
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.hd_outlined,
-+        title: '默认画面质量',
-+        subtitle: '控制远程桌面初始码率档位',
-+        trailing: _SegmentedPills<String>(
-+          isDark: isDark,
-+          value: (quality == kRemoteImageQualityBest ||
-+                  quality == kRemoteImageQualityLow)
-+              ? quality
-+              : kRemoteImageQualityBalanced,
-+          items: const {
-+            kRemoteImageQualityLow: '流畅优先',
-+            kRemoteImageQualityBalanced: '均衡',
-+            kRemoteImageQualityBest: '画质优先',
-+          },
-+          onChanged: (v) async {
-+            await bind.mainSetUserDefaultOption(
-+                key: kOptionImageQuality, value: v);
-+            if (mounted) setState(() {});
-+          },
-+        ),
-+      ),
-+    ];
-+  }
-+
-+  List<Widget> _buildNetworkSettings(bool isDark, Color dividerColor) {
-+    return [
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.dns_outlined,
-+        title: 'ID / 中继服务器',
-+        subtitle: '配置自建信令服务器与纯 UDP 中继节点（已自动绕过 VPN/TUN）',
-+        trailing: ElevatedButton(
-+          onPressed: () => showServerSettings(gFFI.dialogManager, setState),
-+          style: ElevatedButton.styleFrom(
-+            backgroundColor: const Color(0xFF2B73FF),
-+            foregroundColor: Colors.white,
-+            elevation: 0,
-+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-+          ),
-+          child: const Text('配置服务器', style: TextStyle(fontSize: 13)),
-+        ),
-+      ),
-+    ];
-+  }
-+
-+  List<Widget> _buildAboutSettings(bool isDark, Color dividerColor) {
-+    final updater = RemotoUpdaterController.instance;
-+    return [
-+      _SettingsCard(
-+        isDark: isDark,
-+        dividerColor: dividerColor,
-+        icon: Icons.rocket_launch_outlined,
-+        title: 'RemotoControl v$kRemotoAppVersion',
-+        subtitle: '纯 UDP 低延迟远程桌面客户端 · 支持应用内一键静默更新',
-+        trailing: Obx(() => ElevatedButton(
-+              onPressed: updater.checking.value
-+                  ? null
-+                  : () async {
-+                      final info = await updater.checkForUpdate(silent: false);
-+                      if (!mounted) return;
-+                      if (info != null) {
-+                        showRemotoUpdateDialog(context, info);
-+                      } else {
-+                        _toast(updater.statusText.value.isNotEmpty
-+                            ? updater.statusText.value
-+                            : '当前已是最新版本 ($kRemotoAppVersion)');
-+                      }
-+                    },
-+              style: ElevatedButton.styleFrom(
-+                backgroundColor: const Color(0xFF2B73FF),
-+                foregroundColor: Colors.white,
-+                elevation: 0,
-+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-+              ),
-+              child: Text(
-+                updater.checking.value ? '检查中...' : '检查更新',
-+                style: const TextStyle(fontSize: 13),
-+              ),
-+            )),
-+      ),
-+    ];
-+  }
-+
-+  String _verificationLabel(String method) {
-+    switch (method) {
-+      case kUsePermanentPassword:
-+        return '仅使用自定义验证码';
-+      case kUseBothPasswords:
-+        return '同时使用两种验证码';
-+      default:
-+        return '仅使用临时验证码';
-+    }
-+  }
-+}
-+
-+class _SidebarGroupHeader extends StatelessWidget {
-+  final IconData icon;
-+  final String title;
-+  final bool expanded;
-+  final Color color;
-+  final VoidCallback onTap;
-+
-+  const _SidebarGroupHeader({
-+    required this.icon,
-+    required this.title,
-+    required this.expanded,
-+    required this.color,
-+    required this.onTap,
-+  });
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    return InkWell(
-+      onTap: onTap,
-+      child: Padding(
-+        padding: const EdgeInsets.fromLTRB(16, 8, 14, 6),
-+        child: Row(
-+          children: [
-+            Icon(icon, size: 16, color: color),
-+            const SizedBox(width: 8),
-+            Expanded(
-+              child: Text(
-+                title,
-+                style: TextStyle(
-+                  fontSize: 13,
-+                  fontWeight: FontWeight.w500,
-+                  color: color,
-+                ),
-+              ),
-+            ),
-+            Icon(
-+              expanded
-+                  ? Icons.keyboard_arrow_up_rounded
-+                  : Icons.keyboard_arrow_down_rounded,
-+              size: 18,
-+              color: color,
-+            ),
-+          ],
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
-+class _SidebarNavItem extends StatelessWidget {
-+  final bool selected;
-+  final bool isDark;
-+  final Widget leading;
-+  final String label;
-+  final VoidCallback onTap;
-+
-+  const _SidebarNavItem({
-+    required this.selected,
-+    required this.isDark,
-+    required this.leading,
-+    required this.label,
-+    required this.onTap,
-+  });
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final bg = selected
-+        ? (isDark ? const Color(0xFF232834) : const Color(0xFFE7ECF4))
-+        : Colors.transparent;
-+    final textColor = selected
-+        ? (isDark ? Colors.white : const Color(0xFF1D2129))
-+        : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48));
-+
-+    return Padding(
-+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-+      child: InkWell(
-+        onTap: onTap,
-+        borderRadius: BorderRadius.circular(8),
-+        child: Container(
-+          height: 38,
-+          decoration: BoxDecoration(
-+            color: bg,
-+            borderRadius: BorderRadius.circular(8),
-+          ),
-+          child: Row(
-+            children: [
-+              Container(
-+                width: 3.5,
-+                height: 18,
-+                decoration: BoxDecoration(
-+                  color: selected ? const Color(0xFF2B73FF) : Colors.transparent,
-+                  borderRadius: BorderRadius.circular(2),
-+                ),
-+              ),
-+              const SizedBox(width: 6),
-+              leading,
-+              const SizedBox(width: 10),
-+              Expanded(
-+                child: Text(
-+                  label,
-+                  overflow: TextOverflow.ellipsis,
-+                  style: TextStyle(
-+                    fontSize: 13.5,
-+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-+                    color: textColor,
-+                  ),
-+                ),
-+              ),
-+              const SizedBox(width: 8),
-+            ],
-+          ),
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
-+class _HeroActionItem extends StatelessWidget {
-+  final IconData icon;
-+  final String label;
-+  final bool isDark;
-+  final VoidCallback onTap;
-+
-+  const _HeroActionItem({
-+    required this.icon,
-+    required this.label,
-+    required this.isDark,
-+    required this.onTap,
-+  });
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final color = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    return InkWell(
-+      onTap: onTap,
-+      child: Center(
-+        child: Row(
-+          mainAxisSize: MainAxisSize.min,
-+          children: [
-+            Icon(icon, size: 18, color: color),
-+            const SizedBox(width: 8),
-+            Text(
-+              label,
-+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: color),
-+            ),
-+          ],
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
-+class _SettingsCard extends StatelessWidget {
-+  final bool isDark;
-+  final Color dividerColor;
-+  final IconData icon;
-+  final String title;
-+  final String subtitle;
-+  final Widget trailing;
-+
-+  const _SettingsCard({
-+    required this.isDark,
-+    required this.dividerColor,
-+    required this.icon,
-+    required this.title,
-+    required this.subtitle,
-+    required this.trailing,
-+  });
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
-+    final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-+    return Container(
-+      margin: const EdgeInsets.only(bottom: 12),
-+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-+      decoration: BoxDecoration(
-+        color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+        borderRadius: BorderRadius.circular(12),
-+        border: Border.all(color: dividerColor),
-+      ),
-+      child: LayoutBuilder(
-+        builder: (ctx, box) {
-+          final info = Row(
-+            children: [
-+              Icon(icon,
-+                  size: 22,
-+                  color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF333B48)),
-+              const SizedBox(width: 14),
-+              Expanded(
-+                child: Column(
-+                  crossAxisAlignment: CrossAxisAlignment.start,
-+                  children: [
-+                    Text(
-+                      title,
-+                      style: TextStyle(
-+                        fontSize: 14.5,
-+                        fontWeight: FontWeight.w500,
-+                        color: titleColor,
-+                      ),
-+                    ),
-+                    const SizedBox(height: 3),
-+                    Text(
-+                      subtitle,
-+                      style: TextStyle(fontSize: 12, color: subColor),
-+                    ),
-+                  ],
-+                ),
-+              ),
-+            ],
-+          );
-+          if (box.maxWidth < 500) {
-+            return Column(
-+              crossAxisAlignment: CrossAxisAlignment.start,
-+              children: [
-+                info,
-+                const SizedBox(height: 12),
-+                Align(alignment: Alignment.centerRight, child: trailing),
-+              ],
-+            );
-+          }
-+          return Row(
-+            children: [
-+              Expanded(child: info),
-+              const SizedBox(width: 14),
-+              trailing,
-+            ],
-+          );
-+        },
-+      ),
-+    );
-+  }
-+}
-+
-+class _SegmentedPills<T> extends StatelessWidget {
-+  final bool isDark;
-+  final T value;
-+  final Map<T, String> items;
-+  final ValueChanged<T> onChanged;
-+
-+  const _SegmentedPills({
-+    required this.isDark,
-+    required this.value,
-+    required this.items,
-+    required this.onChanged,
-+  });
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    return Container(
-+      padding: const EdgeInsets.all(3),
-+      decoration: BoxDecoration(
-+        color: isDark ? const Color(0xFF14161B) : const Color(0xFFF2F4F7),
-+        borderRadius: BorderRadius.circular(8),
-+      ),
-+      child: Row(
-+        mainAxisSize: MainAxisSize.min,
-+        children: items.entries.map((e) {
-+          final selected = e.key == value;
-+          return InkWell(
-+            onTap: () => onChanged(e.key),
-+            borderRadius: BorderRadius.circular(6),
-+            child: Container(
-+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-+              decoration: BoxDecoration(
-+                color: selected ? const Color(0xFF2B73FF) : Colors.transparent,
-+                borderRadius: BorderRadius.circular(6),
-+              ),
-+              child: Text(
-+                e.value,
-+                style: TextStyle(
-+                  fontSize: 12.5,
-+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-+                  color: selected
-+                      ? Colors.white
-+                      : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4E5969)),
-+                ),
-+              ),
-+            ),
-+          );
-+        }).toList(),
-+      ),
-+    );
-+  }
-+}
-+
-+class _WindowControlBtn extends StatefulWidget {
-+  final IconData icon;
-+  final double size;
-+  final Color color;
-+  final bool isClose;
-+  final VoidCallback onTap;
-+
-+  const _WindowControlBtn({
-+    required this.icon,
-+    this.size = 18,
-+    required this.color,
-+    this.isClose = false,
-+    required this.onTap,
-+  });
-+
-+  @override
-+  State<_WindowControlBtn> createState() => _WindowControlBtnState();
-+}
-+
-+class _WindowControlBtnState extends State<_WindowControlBtn> {
-+  bool _hover = false;
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    final bg = _hover
-+        ? (widget.isClose ? const Color(0xFFE81123) : Colors.black.withOpacity(0.06))
-+        : Colors.transparent;
-+    final fg = (_hover && widget.isClose) ? Colors.white : widget.color;
-+    return MouseRegion(
-+      onEnter: (_) => setState(() => _hover = true),
-+      onExit: (_) => setState(() => _hover = false),
-+      child: GestureDetector(
-+        onTap: widget.onTap,
-+        child: Container(
-+          width: 38,
-+          height: 32,
-+          decoration: BoxDecoration(
-+            color: bg,
-+            borderRadius: BorderRadius.circular(6),
-+          ),
-+          child: Center(
-+            child: Icon(widget.icon, size: widget.size, color: fg),
-+          ),
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
-+class _RemotoBrandLogo extends StatelessWidget {
-+  final double size;
-+  const _RemotoBrandLogo({required this.size});
-+
-+  @override
-+  Widget build(BuildContext context) {
-+    return Container(
-+      width: size,
-+      height: size,
-+      decoration: BoxDecoration(
-+        borderRadius: BorderRadius.circular(size * 0.28),
-+        gradient: const LinearGradient(
-+          begin: Alignment.topLeft,
-+          end: Alignment.bottomRight,
-+          colors: [Color(0xFF38BDF8), Color(0xFF2B73FF)],
-+        ),
-+      ),
-+      child: Center(
-+        child: Icon(
-+          Icons.bolt_rounded,
-+          color: Colors.white,
-+          size: size * 0.68,
-+        ),
-+      ),
-+    );
-+  }
-+}
-+
-+class _RemotoHeroWavePainter extends CustomPainter {
-+  final bool isDark;
-+  _RemotoHeroWavePainter({required this.isDark});
-+
-+  @override
-+  void paint(Canvas canvas, Size size) {
-+    final rect = Offset.zero & size;
-+    final bgPaint = Paint()
-+      ..shader = LinearGradient(
-+        begin: Alignment.topLeft,
-+        end: Alignment.bottomRight,
-+        colors: isDark
-+            ? const [Color(0xFF0F172A), Color(0xFF1E3A8A), Color(0xFF1D4ED8)]
-+            : const [Color(0xFFBFD7FF), Color(0xFF5B9BFF), Color(0xFF1D5BFF)],
-+      ).createShader(rect);
-+    canvas.drawRect(rect, bgPaint);
-+
-+    for (var i = 0; i < 3; i++) {
-+      final path = Path();
-+      final baseY = size.height * (0.28 + i * 0.22);
-+      path.moveTo(0, baseY);
-+      for (double x = 0; x <= size.width; x += 24) {
-+        final t = x / size.width;
-+        final y = baseY +
-+            math.sin(t * math.pi * 2 + i * 1.1) * (24 + i * 8) +
-+            math.cos(t * math.pi + i) * 14;
-+        path.lineTo(x, y);
-+      }
-+      path.lineTo(size.width, size.height);
-+      path.lineTo(0, size.height);
-+      path.close();
-+
-+      final wavePaint = Paint()
-+        ..shader = LinearGradient(
-+          begin: Alignment.topCenter,
-+          end: Alignment.bottomCenter,
-+          colors: [
-+            Colors.white.withOpacity(0.16 - i * 0.03),
-+            const Color(0xFF0B3BCE).withOpacity(0.28 + i * 0.08),
-+          ],
-+        ).createShader(rect);
-+      canvas.drawPath(path, wavePaint);
-+    }
-+  }
-+
-+  @override
-+  bool shouldRepaint(covariant _RemotoHeroWavePainter oldDelegate) =>
-+      oldDelegate.isDark != isDark;
-+}
 diff --git a/flutter/lib/desktop/pages/server_page.dart b/flutter/lib/desktop/pages/server_page.dart
 index eeb51b6..545135b 100644
 --- a/flutter/lib/desktop/pages/server_page.dart
@@ -4293,10 +1161,111 @@ index eeb51b6..545135b 100644
  
    Widget buildSidePage() {
 diff --git a/flutter/lib/desktop/widgets/remote_toolbar.dart b/flutter/lib/desktop/widgets/remote_toolbar.dart
-index 725be58..f9b99cf 100644
+index 725be58..2d4233e 100644
 --- a/flutter/lib/desktop/widgets/remote_toolbar.dart
 +++ b/flutter/lib/desktop/widgets/remote_toolbar.dart
-@@ -1768,6 +1768,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+@@ -17,6 +17,7 @@ import 'package:debounce_throttle/debounce_throttle.dart';
+ import 'package:desktop_multi_window/desktop_multi_window.dart';
+ import 'package:window_size/window_size.dart' as window_size;
+ 
++import 'package:flutter_hbb/utils/remoto_i18n.dart';
+ import '../../common.dart';
+ import '../../models/model.dart';
+ import '../../models/platform_model.dart';
+@@ -836,6 +837,37 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+ 
+     toolbarItems
+         .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
++    if (widget.ffi.connType == ConnType.defaultConn) {
++      toolbarItems.add(_RemotoQuickFeatureButton(
++        icon: Icons.visibility_off_outlined,
++        tooltipZh: '防窥模式（物理黑屏 + 锁键鼠）',
++        tooltipEn: 'Privacy Mode (Black Screen + Input Lock)',
++        onToggle: (on) {
++          bind.sessionTogglePrivacyMode(
++            sessionId: widget.ffi.sessionId,
++            implKey: 'remoto_privacy',
++            on: on,
++          );
++        },
++      ));
++      toolbarItems.add(Obx(() {
++        if (pi.displaysCount.value > 1) {
++          return _RemotoQuickFeatureButton(
++            icon: Icons.fit_screen_rounded,
++            tooltipZh: 'UU 超级屏（多屏折叠单主屏）',
++            tooltipEn: 'UU Super-Screen (Collapse Multi-Monitor)',
++            onToggle: (on) {
++              bind.sessionTogglePrivacyMode(
++                sessionId: widget.ffi.sessionId,
++                implKey: 'remoto_superscreen',
++                on: on,
++              );
++            },
++          );
++        }
++        return const Offstage();
++      }));
++    }
+     if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
+         'Y') {
+       toolbarItems.add(_DisplayMenu(
+@@ -1062,6 +1094,54 @@ class _MainMonitorSwitchButton extends StatelessWidget {
+   }
+ }
+ 
++class _RemotoQuickFeatureButton extends StatefulWidget {
++  final IconData icon;
++  final String tooltipZh;
++  final String tooltipEn;
++  final ValueChanged<bool> onToggle;
++
++  const _RemotoQuickFeatureButton({
++    required this.icon,
++    required this.tooltipZh,
++    required this.tooltipEn,
++    required this.onToggle,
++  });
++
++  @override
++  State<_RemotoQuickFeatureButton> createState() =>
++      _RemotoQuickFeatureButtonState();
++}
++
++class _RemotoQuickFeatureButtonState extends State<_RemotoQuickFeatureButton> {
++  bool _active = false;
++
++  @override
++  Widget build(BuildContext context) {
++    return Tooltip(
++      message: rt(widget.tooltipZh, widget.tooltipEn),
++      child: InkWell(
++        borderRadius: BorderRadius.circular(4),
++        onTap: () {
++          setState(() => _active = !_active);
++          widget.onToggle(_active);
++        },
++        child: Container(
++          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
++          decoration: BoxDecoration(
++            color: _active ? _ToolbarTheme.blueColor.withOpacity(0.18) : null,
++            borderRadius: BorderRadius.circular(4),
++          ),
++          child: Icon(
++            widget.icon,
++            size: 18,
++            color: _active ? _ToolbarTheme.blueColor : null,
++          ),
++        ),
++      ),
++    );
++  }
++}
++
+ class _MonitorMenu extends StatelessWidget {
+   final String id;
+   final FFI ffi;
+@@ -1768,6 +1848,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
          viewStyle(customPercent: _customPercent),
          scrollStyle(state, colorScheme),
          imageQuality(),
@@ -4304,7 +1273,7 @@ index 725be58..f9b99cf 100644
          codec(),
          if (ffi.connType == ConnType.defaultConn)
            _ResolutionsMenu(
-@@ -1990,6 +1991,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+@@ -1990,6 +2071,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
          });
    }
  
@@ -4351,639 +1320,73 @@ index 725be58..f9b99cf 100644
    codec() {
      return futureBuilder(
          future: toolbarCodec(context, id, ffi),
-diff --git a/flutter/lib/utils/remoto_updater.dart b/flutter/lib/utils/remoto_updater.dart
-new file mode 100644
-index 0000000..a78ecc0
---- /dev/null
-+++ b/flutter/lib/utils/remoto_updater.dart
-@@ -0,0 +1,627 @@
-+import 'dart:async';
-+import 'dart:convert';
-+import 'dart:io';
-+import 'dart:typed_data';
+@@ -3825,3 +3946,51 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
+     });
+   }
+ }
 +
-+import 'package:flutter/material.dart';
-+import 'package:get/get.dart';
++class _RemotoQuickFeatureButton extends StatefulWidget {
++  final IconData icon;
++  final String tooltipZh;
++  final String tooltipEn;
++  final ValueChanged<bool> onToggle;
 +
-+/// Current RemotoControl release version injected at CI build time via
-+/// `--dart-define=APP_VERSION=x.y.z`.
-+const String kRemotoAppVersion =
-+    String.fromEnvironment('APP_VERSION', defaultValue: '3.1.0');
-+
-+const String kRemotoLatestJsonUrl =
-+    'https://github.com/AdaSeraph/RemoteControl/releases/latest/download/latest.json';
-+
-+/// Candidate URL prefixes: direct GitHub first, followed by China-friendly mirrors.
-+const List<String> _kMirrorPrefixes = [
-+  '',
-+  'https://gh-proxy.com/',
-+  'https://ghfast.top/',
-+  'https://mirror.ghproxy.com/',
-+];
-+
-+class RemotoReleaseInfo {
-+  final String version;
-+  final String tag;
-+  final String notes;
-+  final String exeName;
-+  final String downloadUrl;
-+  final String sha256;
-+
-+  const RemotoReleaseInfo({
-+    required this.version,
-+    required this.tag,
-+    required this.notes,
-+    required this.exeName,
-+    required this.downloadUrl,
-+    required this.sha256,
++  const _RemotoQuickFeatureButton({
++    required this.icon,
++    required this.tooltipZh,
++    required this.tooltipEn,
++    required this.onToggle,
 +  });
 +
-+  factory RemotoReleaseInfo.fromJson(Map<String, dynamic> json) {
-+    return RemotoReleaseInfo(
-+      version: (json['version'] ?? '').toString().trim(),
-+      tag: (json['tag'] ?? '').toString().trim(),
-+      notes: (json['notes'] ?? '').toString().trim(),
-+      exeName: (json['exe_name'] ?? '').toString().trim(),
-+      downloadUrl: (json['download_url'] ?? '').toString().trim(),
-+      sha256: (json['sha256'] ?? '').toString().trim().toLowerCase(),
++  @override
++  State<_RemotoQuickFeatureButton> createState() =>
++      _RemotoQuickFeatureButtonState();
++}
++
++class _RemotoQuickFeatureButtonState extends State<_RemotoQuickFeatureButton> {
++  bool _active = false;
++
++  @override
++  Widget build(BuildContext context) {
++    return Tooltip(
++      message: rt(widget.tooltipZh, widget.tooltipEn),
++      child: InkWell(
++        borderRadius: BorderRadius.circular(4),
++        onTap: () {
++          setState(() => _active = !_active);
++          widget.onToggle(_active);
++        },
++        child: Container(
++          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
++          decoration: BoxDecoration(
++            color: _active ? _ToolbarTheme.blueColor.withOpacity(0.18) : null,
++            borderRadius: BorderRadius.circular(4),
++          ),
++          child: Icon(
++            widget.icon,
++            size: 18,
++            color: _active ? _ToolbarTheme.blueColor : null,
++          ),
++        ),
++      ),
 +    );
 +  }
 +}
-+
-+/// Compare two semver-like strings (e.g. "3.1.15" vs "3.1.14").
-+/// Returns > 0 if [remote] is newer than [local].
-+int compareRemotoVersions(String remote, String local) {
-+  List<int> parse(String v) {
-+    final cleaned = v.trim().replaceFirst(RegExp(r'^[vV]'), '');
-+    final core = cleaned.split('-').first.split('+').first;
-+    return core
-+        .split('.')
-+        .map((p) => int.tryParse(p) ?? 0)
-+        .toList(growable: false);
-+  }
-+
-+  final r = parse(remote);
-+  final l = parse(local);
-+  final len = r.length > l.length ? r.length : l.length;
-+  for (var i = 0; i < len; i++) {
-+    final rv = i < r.length ? r[i] : 0;
-+    final lv = i < l.length ? l[i] : 0;
-+    if (rv != lv) return rv - lv;
-+  }
-+  return 0;
-+}
-+
-+class RemotoUpdaterController extends GetxController {
-+  static RemotoUpdaterController get instance {
-+    if (!Get.isRegistered<RemotoUpdaterController>()) {
-+      Get.put(RemotoUpdaterController(), permanent: true);
-+    }
-+    return Get.find<RemotoUpdaterController>();
-+  }
-+
-+  final RxBool hasUpdate = false.obs;
-+  final RxBool checking = false.obs;
-+  final RxBool downloading = false.obs;
-+  final RxDouble downloadProgress = 0.0.obs;
-+  final RxString statusText = ''.obs;
-+  final Rxn<RemotoReleaseInfo> latestRelease = Rxn<RemotoReleaseInfo>();
-+
-+  bool _promptShownForVersion = false;
-+
-+  /// Check GitHub Releases `latest.json` (with China mirror fallback).
-+  /// Returns the [RemotoReleaseInfo] if a newer version is available.
-+  Future<RemotoReleaseInfo?> checkForUpdate({bool silent = true}) async {
-+    if (checking.value) return latestRelease.value;
-+    checking.value = true;
-+    if (!silent) {
-+      statusText.value = '';
-+    }
-+    try {
-+      final body = await _fetchJsonWithFallback(kRemotoLatestJsonUrl);
-+      if (body == null) {
-+        if (!silent) {
-+          statusText.value = '检查更新失败，请检查网络连接';
-+        }
-+        return null;
-+      }
-+      final map = jsonDecode(body) as Map<String, dynamic>;
-+      final info = RemotoReleaseInfo.fromJson(map);
-+      if (info.version.isEmpty || info.downloadUrl.isEmpty) {
-+        return null;
-+      }
-+      latestRelease.value = info;
-+      if (compareRemotoVersions(info.version, kRemotoAppVersion) > 0) {
-+        hasUpdate.value = true;
-+        return info;
-+      } else {
-+        hasUpdate.value = false;
-+        if (!silent) {
-+          statusText.value = '当前已是最新版本 ($kRemotoAppVersion)';
-+        }
-+        return null;
-+      }
-+    } catch (e) {
-+      debugPrint('RemotoUpdater checkForUpdate error: $e');
-+      if (!silent) {
-+        statusText.value = '检查更新失败: $e';
-+      }
-+      return null;
-+    } finally {
-+      checking.value = false;
-+    }
-+  }
-+
-+  /// Auto-check once on startup and show the UU-style modal if an update exists.
-+  Future<void> checkAndPromptOnStartup(BuildContext context) async {
-+    if (_promptShownForVersion) return;
-+    final info = await checkForUpdate(silent: true);
-+    if (info != null && context.mounted && !_promptShownForVersion) {
-+      _promptShownForVersion = true;
-+      showRemotoUpdateDialog(context, info);
-+    }
-+  }
-+
-+  /// Download installer with mirror fallback, verify SHA256, run silently & exit.
-+  Future<void> downloadAndInstall(RemotoReleaseInfo info) async {
-+    if (downloading.value) return;
-+    downloading.value = true;
-+    downloadProgress.value = 0.0;
-+    statusText.value = '正在连接下载节点...';
-+
-+    final tempDir = Directory.systemTemp;
-+    final fileName = info.exeName.isNotEmpty
-+        ? info.exeName
-+        : 'RemotoControl-${info.tag}-win64.exe';
-+    final outFile = File('${tempDir.path}${Platform.pathSeparator}$fileName');
-+
-+    try {
-+      bool downloaded = false;
-+      String? lastErr;
-+
-+      for (final prefix in _kMirrorPrefixes) {
-+        final url = prefix.isEmpty ? info.downloadUrl : '$prefix${info.downloadUrl}';
-+        final client = HttpClient()
-+          ..connectionTimeout = const Duration(seconds: 12);
-+        try {
-+          statusText.value = prefix.isEmpty ? '正在下载更新包...' : '正在通过加速节点下载...';
-+          final req = await client.getUrl(Uri.parse(url));
-+          req.headers.set(HttpHeaders.userAgentHeader, 'RemotoControl/$kRemotoAppVersion');
-+          final resp = await req.close();
-+          if (resp.statusCode != 200) {
-+            lastErr = 'HTTP ${resp.statusCode}';
-+            client.close(force: true);
-+            continue;
-+          }
-+          final total = resp.contentLength;
-+          int received = 0;
-+          final sink = outFile.openWrite();
-+          try {
-+            await for (final chunk in resp) {
-+              sink.add(chunk);
-+              received += chunk.length;
-+              if (total > 0) {
-+                downloadProgress.value = (received / total).clamp(0.0, 1.0);
-+                final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-+                final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
-+                statusText.value = '正在下载 $mb MB / $totalMb MB';
-+              } else {
-+                final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-+                statusText.value = '已下载 $mb MB';
-+              }
-+            }
-+          } finally {
-+            await sink.flush();
-+            await sink.close();
-+            client.close();
-+          }
-+          downloaded = true;
-+          break;
-+        } catch (e) {
-+          lastErr = e.toString();
-+          client.close(force: true);
-+        }
-+      }
-+
-+      if (!downloaded || !await outFile.exists()) {
-+        statusText.value = '下载失败: ${lastErr ?? "网络异常"}';
-+        downloading.value = false;
-+        return;
-+      }
-+
-+      if (info.sha256.isNotEmpty) {
-+        statusText.value = '正在校验安装包完整性...';
-+        final actualHash = await _sha256File(outFile);
-+        if (actualHash.toLowerCase() != info.sha256.toLowerCase()) {
-+          await outFile.delete().catchError((_) => outFile);
-+          statusText.value = 'SHA256 校验失败，请重试';
-+          downloading.value = false;
-+          return;
-+        }
-+      }
-+
-+      statusText.value = '校验通过，正在请求管理员权限并静默更新...';
-+      if (Platform.isWindows) {
-+        // Admin-manifest installers require ShellExecute (RunAs) rather than CreateProcess.
-+        final escapedPath = outFile.path.replaceAll("'", "''");
-+        final psCmd =
-+            "Start-Process -FilePath '$escapedPath' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs";
-+        final res = await Process.run(
-+          'powershell.exe',
-+          ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd],
-+        );
-+        if (res.exitCode != 0) {
-+          statusText.value = '未能启动更新程序（可能已取消权限授权），请重试';
-+          downloading.value = false;
-+          return;
-+        }
-+        statusText.value = '更新程序已启动，正在关闭当前客户端...';
-+        await Future.delayed(const Duration(milliseconds: 300));
-+        exit(0);
-+      } else {
-+        statusText.value = '已下载到: ${outFile.path}';
-+        downloading.value = false;
-+      }
-+    } catch (e) {
-+      statusText.value = '更新失败: $e';
-+      downloading.value = false;
-+    }
-+  }
-+
-+  Future<String?> _fetchJsonWithFallback(String rawUrl) async {
-+    for (final prefix in _kMirrorPrefixes) {
-+      final url = prefix.isEmpty ? rawUrl : '$prefix$rawUrl';
-+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
-+      try {
-+        final req = await client.getUrl(Uri.parse(url));
-+        req.headers.set(HttpHeaders.userAgentHeader, 'RemotoControl/$kRemotoAppVersion');
-+        final resp = await req.close().timeout(const Duration(seconds: 8));
-+        if (resp.statusCode == 200) {
-+          final text = await resp.transform(utf8.decoder).join();
-+          if (text.trim().startsWith('{')) {
-+            client.close();
-+            return text;
-+          }
-+        }
-+      } catch (_) {
-+        // Try next candidate mirror.
-+      } finally {
-+        client.close(force: true);
-+      }
-+    }
-+    return null;
-+  }
-+}
-+
-+/// Pure-Dart streaming SHA-256 implementation so no extra pub dependency is required.
-+Future<String> _sha256File(File file) async {
-+  final hasher = _Sha256();
-+  await for (final chunk in file.openRead()) {
-+    hasher.add(chunk);
-+  }
-+  return hasher.digestHex();
-+}
-+
-+class _Sha256 {
-+  static const List<int> _k = <int>[
-+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-+  ];
-+
-+  final Uint32List _h = Uint32List.fromList(<int>[
-+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-+  ]);
-+  final Uint8List _buf = Uint8List(64);
-+  int _bufLen = 0;
-+  int _totalBytes = 0;
-+
-+  void add(List<int> data) {
-+    var offset = 0;
-+    _totalBytes += data.length;
-+    if (_bufLen > 0) {
-+      final take = 64 - _bufLen < data.length ? 64 - _bufLen : data.length;
-+      _buf.setRange(_bufLen, _bufLen + take, data, 0);
-+      _bufLen += take;
-+      offset += take;
-+      if (_bufLen == 64) {
-+        _processBlock(_buf, 0);
-+        _bufLen = 0;
-+      }
-+    }
-+    while (offset + 64 <= data.length) {
-+      _processBlock(data, offset);
-+      offset += 64;
-+    }
-+    if (offset < data.length) {
-+      final rem = data.length - offset;
-+      _buf.setRange(0, rem, data, offset);
-+      _bufLen = rem;
-+    }
-+  }
-+
-+  String digestHex() {
-+    final bitLen = _totalBytes * 8;
-+    _buf[_bufLen++] = 0x80;
-+    if (_bufLen > 56) {
-+      _buf.fillRange(_bufLen, 64, 0);
-+      _processBlock(_buf, 0);
-+      _bufLen = 0;
-+    }
-+    _buf.fillRange(_bufLen, 56, 0);
-+    final bd = ByteData.sublistView(_buf);
-+    bd.setUint32(56, (bitLen ~/ 0x100000000) & 0xffffffff, Endian.big);
-+    bd.setUint32(60, bitLen & 0xffffffff, Endian.big);
-+    _processBlock(_buf, 0);
-+
-+    final sb = StringBuffer();
-+    for (final v in _h) {
-+      sb.write(v.toRadixString(16).padLeft(8, '0'));
-+    }
-+    return sb.toString();
-+  }
-+
-+  static int _rotr(int x, int n) => ((x >>> n) | (x << (32 - n))) & 0xffffffff;
-+
-+  void _processBlock(List<int> data, int offset) {
-+    final w = Uint32List(64);
-+    for (var i = 0; i < 16; i++) {
-+      final j = offset + i * 4;
-+      w[i] = ((data[j] << 24) | (data[j + 1] << 16) | (data[j + 2] << 8) | data[j + 3]) &
-+          0xffffffff;
-+    }
-+    for (var i = 16; i < 64; i++) {
-+      final s0 = _rotr(w[i - 15], 7) ^ _rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
-+      final s1 = _rotr(w[i - 2], 17) ^ _rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
-+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
-+    }
-+
-+    var a = _h[0], b = _h[1], c = _h[2], d = _h[3];
-+    var e = _h[4], f = _h[5], g = _h[6], h = _h[7];
-+
-+    for (var i = 0; i < 64; i++) {
-+      final s1 = _rotr(e, 6) ^ _rotr(e, 11) ^ _rotr(e, 25);
-+      final ch = (e & f) ^ ((~e & 0xffffffff) & g);
-+      final temp1 = (h + s1 + ch + _k[i] + w[i]) & 0xffffffff;
-+      final s0 = _rotr(a, 2) ^ _rotr(a, 13) ^ _rotr(a, 22);
-+      final maj = (a & b) ^ (a & c) ^ (b & c);
-+      final temp2 = (s0 + maj) & 0xffffffff;
-+
-+      h = g;
-+      g = f;
-+      f = e;
-+      e = (d + temp1) & 0xffffffff;
-+      d = c;
-+      c = b;
-+      b = a;
-+      a = (temp1 + temp2) & 0xffffffff;
-+    }
-+
-+    _h[0] = (_h[0] + a) & 0xffffffff;
-+    _h[1] = (_h[1] + b) & 0xffffffff;
-+    _h[2] = (_h[2] + c) & 0xffffffff;
-+    _h[3] = (_h[3] + d) & 0xffffffff;
-+    _h[4] = (_h[4] + e) & 0xffffffff;
-+    _h[5] = (_h[5] + f) & 0xffffffff;
-+    _h[6] = (_h[6] + g) & 0xffffffff;
-+    _h[7] = (_h[7] + h) & 0xffffffff;
-+  }
-+}
-+
-+/// UU-style clean update modal matching the requested design.
-+Future<void> showRemotoUpdateDialog(
-+  BuildContext context,
-+  RemotoReleaseInfo info,
-+) async {
-+  final ctrl = RemotoUpdaterController.instance;
-+  final isDark = Theme.of(context).brightness == Brightness.dark;
-+  await showDialog(
-+    context: context,
-+    barrierDismissible: !ctrl.downloading.value,
-+    builder: (ctx) {
-+      return Dialog(
-+        backgroundColor: Colors.transparent,
-+        elevation: 0,
-+        child: Container(
-+          width: 440,
-+          decoration: BoxDecoration(
-+            borderRadius: BorderRadius.circular(16),
-+            color: isDark ? const Color(0xFF1B1E26) : Colors.white,
-+            boxShadow: [
-+              BoxShadow(
-+                color: Colors.black.withOpacity(0.14),
-+                blurRadius: 28,
-+                offset: const Offset(0, 12),
-+              ),
-+            ],
-+          ),
-+          clipBehavior: Clip.antiAlias,
-+          child: Column(
-+            mainAxisSize: MainAxisSize.min,
-+            children: [
-+              // Subtle top gradient header with original rocket emblem
-+              Container(
-+                width: double.infinity,
-+                padding: const EdgeInsets.fromLTRB(28, 28, 28, 18),
-+                decoration: BoxDecoration(
-+                  gradient: LinearGradient(
-+                    begin: Alignment.topLeft,
-+                    end: Alignment.bottomRight,
-+                    colors: isDark
-+                        ? const [Color(0xFF1E293B), Color(0xFF261E38), Color(0xFF1B1E26)]
-+                        : const [Color(0xFFEAF3FF), Color(0xFFF3ECFF), Color(0xFFFFFFFF)],
-+                  ),
-+                ),
-+                child: Row(
-+                  children: [
-+                    Container(
-+                      width: 52,
-+                      height: 52,
-+                      decoration: BoxDecoration(
-+                        borderRadius: BorderRadius.circular(14),
-+                        gradient: const LinearGradient(
-+                          begin: Alignment.topLeft,
-+                          end: Alignment.bottomRight,
-+                          colors: [Color(0xFF4F93FF), Color(0xFF2B73FF)],
-+                        ),
-+                        boxShadow: [
-+                          BoxShadow(
-+                            color: const Color(0xFF2B73FF).withOpacity(0.28),
-+                            blurRadius: 12,
-+                            offset: const Offset(0, 4),
-+                          ),
-+                        ],
-+                      ),
-+                      child: const Icon(
-+                        Icons.rocket_launch_rounded,
-+                        color: Colors.white,
-+                        size: 28,
-+                      ),
-+                    ),
-+                    const SizedBox(width: 16),
-+                    Expanded(
-+                      child: Column(
-+                        crossAxisAlignment: CrossAxisAlignment.start,
-+                        children: [
-+                          Text(
-+                            '有新的版本发布',
-+                            style: TextStyle(
-+                              fontSize: 19,
-+                              fontWeight: FontWeight.w600,
-+                              color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
-+                            ),
-+                          ),
-+                          const SizedBox(height: 4),
-+                          Text(
-+                            '请更新到新版本 ${info.version}（当前 $kRemotoAppVersion）',
-+                            style: TextStyle(
-+                              fontSize: 13,
-+                              color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
-+                            ),
-+                          ),
-+                        ],
-+                      ),
-+                    ),
-+                  ],
-+                ),
-+              ),
-+              // Changelog box
-+              Padding(
-+                padding: const EdgeInsets.fromLTRB(28, 4, 28, 18),
-+                child: Container(
-+                  width: double.infinity,
-+                  constraints: const BoxConstraints(minHeight: 110, maxHeight: 160),
-+                  padding: const EdgeInsets.all(14),
-+                  decoration: BoxDecoration(
-+                    color: isDark ? const Color(0xFF14161B) : const Color(0xFFF7F8FA),
-+                    borderRadius: BorderRadius.circular(10),
-+                  ),
-+                  child: SingleChildScrollView(
-+                    child: Text(
-+                      info.notes.isNotEmpty ? info.notes : '- 修复已知问题并优化远程体验',
-+                      style: TextStyle(
-+                        fontSize: 13,
-+                        height: 1.55,
-+                        color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF4E5969),
-+                      ),
-+                    ),
-+                  ),
-+                ),
-+              ),
-+              // Download progress & status
-+              Obx(() {
-+                final isDownloading = ctrl.downloading.value;
-+                final progress = ctrl.downloadProgress.value;
-+                final status = ctrl.statusText.value;
-+                if (!isDownloading && status.isEmpty) {
-+                  return const SizedBox.shrink();
-+                }
-+                return Padding(
-+                  padding: const EdgeInsets.fromLTRB(28, 0, 28, 14),
-+                  child: Column(
-+                    crossAxisAlignment: CrossAxisAlignment.start,
-+                    children: [
-+                      if (isDownloading)
-+                        ClipRRect(
-+                          borderRadius: BorderRadius.circular(4),
-+                          child: LinearProgressIndicator(
-+                            value: progress > 0 ? progress : null,
-+                            minHeight: 6,
-+                            backgroundColor: isDark
-+                                ? const Color(0xFF2C313C)
-+                                : const Color(0xFFE5EAF0),
-+                            valueColor: const AlwaysStoppedAnimation(Color(0xFF2B73FF)),
-+                          ),
-+                        ),
-+                      if (status.isNotEmpty) ...[
-+                        const SizedBox(height: 6),
-+                        Text(
-+                          status,
-+                          style: TextStyle(
-+                            fontSize: 12,
-+                            color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
-+                          ),
-+                        ),
-+                      ],
-+                    ],
-+                  ),
-+                );
-+              }),
-+              // Action buttons
-+              Padding(
-+                padding: const EdgeInsets.fromLTRB(28, 0, 28, 24),
-+                child: Obx(() {
-+                  final isDownloading = ctrl.downloading.value;
-+                  return Row(
-+                    children: [
-+                      Expanded(
-+                        child: SizedBox(
-+                          height: 40,
-+                          child: ElevatedButton(
-+                            onPressed: isDownloading
-+                                ? null
-+                                : () => ctrl.downloadAndInstall(info),
-+                            style: ElevatedButton.styleFrom(
-+                              backgroundColor: const Color(0xFF2B73FF),
-+                              foregroundColor: Colors.white,
-+                              elevation: 0,
-+                              shape: RoundedRectangleBorder(
-+                                borderRadius: BorderRadius.circular(8),
-+                              ),
-+                            ),
-+                            child: Text(
-+                              isDownloading ? '正在更新...' : '下载并重启更新',
-+                              style: const TextStyle(
-+                                fontSize: 14,
-+                                fontWeight: FontWeight.w500,
-+                              ),
-+                            ),
-+                          ),
-+                        ),
-+                      ),
-+                      const SizedBox(width: 14),
-+                      Expanded(
-+                        child: SizedBox(
-+                          height: 40,
-+                          child: TextButton(
-+                            onPressed: isDownloading
-+                                ? null
-+                                : () => Navigator.of(ctx).pop(),
-+                            style: TextButton.styleFrom(
-+                              backgroundColor: isDark
-+                                  ? const Color(0xFF232834)
-+                                  : const Color(0xFFEBF3FF),
-+                              foregroundColor: const Color(0xFF2B73FF),
-+                              shape: RoundedRectangleBorder(
-+                                borderRadius: BorderRadius.circular(8),
-+                              ),
-+                            ),
-+                            child: const Text(
-+                              '稍后再说',
-+                              style: TextStyle(
-+                                fontSize: 14,
-+                                fontWeight: FontWeight.w500,
-+                              ),
-+                            ),
-+                          ),
-+                        ),
-+                      ),
-+                    ],
-+                  );
-+                }),
-+              ),
-+            ],
-+          ),
-+        ),
-+      );
-+    },
-+  );
-+}
+diff --git a/flutter/pubspec.lock b/flutter/pubspec.lock
+index 77a8af8..882722f 100644
+--- a/flutter/pubspec.lock
++++ b/flutter/pubspec.lock
+@@ -339,8 +339,8 @@ packages:
+     dependency: "direct main"
+     description:
+       path: "."
+-      ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
+-      resolved-ref: 27d0a46fcff13153b46e0777fe92ff03a5834286
++      ref: "27d0a46fcff13153b46e0777fe92ff03a5834286"
++      resolved-ref: "27d0a46fcff13153b46e0777fe92ff03a5834286"
+       url: "https://github.com/rustdesk-org/rustdesk_desktop_multi_window"
+     source: git
+     version: "0.1.0"
 diff --git a/flutter/windows/CMakeLists.txt b/flutter/windows/CMakeLists.txt
 index 926941b..e5670fb 100644
 --- a/flutter/windows/CMakeLists.txt
@@ -4997,6 +1400,441 @@ index 926941b..e5670fb 100644
  
  # Explicitly opt into modern CMake behaviors to avoid warnings with recent
  # versions of CMake.
+diff --git a/flutter/windows/runner/Runner.rc b/flutter/windows/runner/Runner.rc
+index 88d1854..540660c 100644
+--- a/flutter/windows/runner/Runner.rc
++++ b/flutter/windows/runner/Runner.rc
+@@ -89,13 +89,13 @@ BEGIN
+     BEGIN
+         BLOCK "040904e4"
+         BEGIN
+-            VALUE "CompanyName", "Purslane Tech Pte. Ltd." "\0"
+-            VALUE "FileDescription", "RustDesk Remote Desktop" "\0"
++            VALUE "CompanyName", "RemotoControl" "\0"
++            VALUE "FileDescription", "RemotoControl Remote Desktop" "\0"
+             VALUE "FileVersion", VERSION_AS_STRING "\0"
+-            VALUE "InternalName", "rustdesk" "\0"
+-            VALUE "LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved." "\0"
+-            VALUE "OriginalFilename", "rustdesk.exe" "\0"
+-            VALUE "ProductName", "RustDesk" "\0"
++            VALUE "InternalName", "RemotoControl" "\0"
++            VALUE "LegalCopyright", "Copyright © 2026 RemotoControl. All rights reserved." "\0"
++            VALUE "OriginalFilename", "RemotoControl.exe" "\0"
++            VALUE "ProductName", "RemotoControl" "\0"
+             VALUE "ProductVersion", VERSION_AS_STRING "\0"
+         END
+     END
+diff --git a/flutter/windows/runner/service_control.h b/flutter/windows/runner/service_control.h
+index 787c36c..d40fadb 100644
+--- a/flutter/windows/runner/service_control.h
++++ b/flutter/windows/runner/service_control.h
+@@ -2,16 +2,27 @@
+ #define RUSTDESK_RUNNER_SERVICE_CONTROL_H_
+ 
+ #include <windows.h>
++#include <aclapi.h>
+ #include <shellapi.h>
++#include <tlhelp32.h>
++#include <userenv.h>
+ #include <winsvc.h>
++#include <wtsapi32.h>
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cwchar>
++#include <cwctype>
+ #include <memory>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+ #include <type_traits>
++#include <vector>
++
++#pragma comment(lib, "advapi32.lib")
++#pragma comment(lib, "wtsapi32.lib")
++#pragma comment(lib, "userenv.lib")
+ 
+ namespace service_control {
+ 
+@@ -20,6 +31,64 @@ using ServiceHandle = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>,
+ constexpr DWORD kStopTimeoutMilliseconds = 30000;
+ constexpr DWORD kPollIntervalMilliseconds = 100;
+ 
++// Grants INTERACTIVE (IU) users SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS
++// on the installed service, enabling 0-UAC zero-residue exit and 0-UAC auto-restart
++// on next launch without allowing SERVICE_CHANGE_CONFIG (no privilege escalation).
++inline void GrantInteractiveStartStopDacl(SC_HANDLE service) {
++  if (!service) return;
++  DWORD needed = 0;
++  QueryServiceObjectSecurity(service, DACL_SECURITY_INFORMATION, nullptr, 0,
++                             &needed);
++  if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || needed == 0) {
++    return;
++  }
++  std::vector<BYTE> sd_buf(needed);
++  auto* sd = reinterpret_cast<PSECURITY_DESCRIPTOR>(sd_buf.data());
++  if (!QueryServiceObjectSecurity(service, DACL_SECURITY_INFORMATION, sd,
++                                  needed, &needed)) {
++    return;
++  }
++  BOOL dacl_present = FALSE;
++  BOOL dacl_defaulted = FALSE;
++  PACL old_dacl = nullptr;
++  if (!GetSecurityDescriptorDacl(sd, &dacl_present, &old_dacl,
++                                 &dacl_defaulted)) {
++    return;
++  }
++
++  BYTE sid_buf[SECURITY_MAX_SID_SIZE] = {};
++  DWORD sid_size = sizeof(sid_buf);
++  PSID interactive_sid = reinterpret_cast<PSID>(sid_buf);
++  if (!CreateWellKnownSid(WinInteractiveSid, nullptr, interactive_sid,
++                          &sid_size)) {
++    return;
++  }
++
++  EXPLICIT_ACCESS_W ea{};
++  ea.grfAccessPermissions =
++      SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS | READ_CONTROL;
++  ea.grfAccessMode = GRANT_ACCESS;
++  ea.grfInheritance = NO_INHERITANCE;
++  ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
++  ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
++  ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(interactive_sid);
++
++  PACL new_dacl = nullptr;
++  if (SetEntriesInAclW(1, &ea, dacl_present ? old_dacl : nullptr, &new_dacl) !=
++      ERROR_SUCCESS) {
++    return;
++  }
++
++  SECURITY_DESCRIPTOR new_sd{};
++  if (InitializeSecurityDescriptor(&new_sd, SECURITY_DESCRIPTOR_REVISION) &&
++      SetSecurityDescriptorDacl(&new_sd, TRUE, new_dacl, FALSE)) {
++    SetServiceObjectSecurity(service, DACL_SECURITY_INFORMATION, &new_sd);
++  }
++  if (new_dacl) {
++    LocalFree(new_dacl);
++  }
++}
++
+ inline DWORD StopService(SC_HANDLE service) {
+   SERVICE_STATUS_PROCESS status{};
+   DWORD bytes_needed = 0;
+@@ -38,8 +107,6 @@ inline DWORD StopService(SC_HANDLE service) {
+       return error == ERROR_SERVICE_NOT_ACTIVE ? ERROR_SUCCESS : error;
+     }
+   }
+-  // The installer may remove files next; accepting STOP alone does not mean
+-  // the service has reached SERVICE_STOPPED.
+   const ULONGLONG started = GetTickCount64();
+   while (status.dwCurrentState != SERVICE_STOPPED) {
+     if (GetTickCount64() - started >= kStopTimeoutMilliseconds) {
+@@ -55,6 +122,22 @@ inline DWORD StopService(SC_HANDLE service) {
+   return ERROR_SUCCESS;
+ }
+ 
++inline DWORD StopServiceByName(const wchar_t* name) {
++  ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT),
++                        CloseServiceHandle);
++  if (!manager) {
++    return GetLastError();
++  }
++  ServiceHandle service(
++      OpenServiceW(manager.get(), name, SERVICE_STOP | SERVICE_QUERY_STATUS),
++      CloseServiceHandle);
++  if (!service) {
++    const DWORD error = GetLastError();
++    return error == ERROR_SERVICE_DOES_NOT_EXIST ? ERROR_SUCCESS : error;
++  }
++  return StopService(service.get());
++}
++
+ inline DWORD RemoveService(const wchar_t* name) {
+   ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT),
+                         CloseServiceHandle);
+@@ -71,7 +154,6 @@ inline DWORD RemoveService(const wchar_t* name) {
+   }
+   const DWORD stopped = StopService(service.get());
+   if (stopped != ERROR_SUCCESS) {
+-    // The uninstall script must still reach its taskkill cleanup.
+     std::fwprintf(stderr,
+                   L"Service did not stop cleanly: Windows error %lu\n", stopped);
+   }
+@@ -97,28 +179,26 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
+   if (!manager) {
+     return GetLastError();
+   }
++  const DWORD access = SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS |
++                       DELETE | READ_CONTROL | WRITE_DAC;
+   ServiceHandle service(
+-      CreateServiceW(manager.get(), name, display_name.c_str(),
+-                     SERVICE_START | DELETE, SERVICE_WIN32_OWN_PROCESS,
+-                     SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
+-                     binary_path.c_str(), nullptr,
++      CreateServiceW(manager.get(), name, display_name.c_str(), access,
++                     SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
++                     SERVICE_ERROR_NORMAL, binary_path.c_str(), nullptr,
+                      nullptr, nullptr, nullptr, nullptr),
+       CloseServiceHandle);
+   const bool created = service != nullptr;
+-  // --after-install can reuse a registration. Preserve its executable and
+-  // account, as the previous create-then-start script did.
+   if (!service && GetLastError() == ERROR_SERVICE_EXISTS) {
+-    service.reset(OpenServiceW(manager.get(), name, SERVICE_START));
++    service.reset(OpenServiceW(manager.get(), name, access));
+   }
+   if (!service) {
+     return GetLastError();
+   }
++  GrantInteractiveStartStopDacl(service.get());
+   if (StartServiceW(service.get(), 0, nullptr)) {
+     return ERROR_SUCCESS;
+   }
+   const DWORD error = GetLastError();
+-  // Only manual Start Service restores stop-service=Y on failure. Other
+-  // installation paths retain the registration for a later startup attempt.
+   if (rollback_on_failure && created && error != ERROR_SERVICE_ALREADY_RUNNING &&
+       !DeleteService(service.get())) {
+     const DWORD rollback_error = GetLastError();
+@@ -129,6 +209,185 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
+   return error == ERROR_SERVICE_ALREADY_RUNNING ? ERROR_SUCCESS : error;
+ }
+ 
++inline std::wstring ToLowerW(std::wstring s) {
++  std::transform(s.begin(), s.end(), s.begin(),
++                 [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
++  return s;
++}
++
++inline void KillProcessesInDir(const std::wstring& install_dir) {
++  const DWORD my_pid = GetCurrentProcessId();
++  std::wstring dir_lower = ToLowerW(install_dir);
++  if (!dir_lower.empty() && dir_lower.back() != L'\\') {
++    dir_lower.push_back(L'\\');
++  }
++
++  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
++  if (snap == INVALID_HANDLE_VALUE) return;
++
++  PROCESSENTRY32W pe{};
++  pe.dwSize = sizeof(pe);
++  if (Process32FirstW(snap, &pe)) {
++    do {
++      if (pe.th32ProcessID == 0 || pe.th32ProcessID == my_pid) continue;
++      HANDLE h = OpenProcess(
++          PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
++          FALSE, pe.th32ProcessID);
++      if (!h) continue;
++      wchar_t path_buf[1024] = {};
++      DWORD len = 1024;
++      bool should_kill = false;
++      if (QueryFullProcessImageNameW(h, 0, path_buf, &len)) {
++        std::wstring full = ToLowerW(std::wstring(path_buf, len));
++        if (full.rfind(dir_lower, 0) == 0) {
++          should_kill = true;
++        }
++      }
++      std::wstring exe_lower = ToLowerW(std::wstring(pe.szExeFile));
++      if (exe_lower == L"runtimebroker_remoto.exe" ||
++          exe_lower == L"runtimebroker_rustdesk.exe") {
++        should_kill = true;
++      }
++      if (should_kill) {
++        TerminateProcess(h, 0);
++        WaitForSingleObject(h, 2000);
++      }
++      CloseHandle(h);
++    } while (Process32NextW(snap, &pe));
++  }
++  CloseHandle(snap);
++}
++
++inline bool WaitForWriteLocksReleased(const std::wstring& install_dir) {
++  const wchar_t* critical_files[] = {
++      L"RemotoControl.exe",
++      L"librustdesk.dll",
++      L"flutter_windows.dll",
++      L"dylib_virtual_display.dll",
++      L"WindowInjection.dll",
++  };
++  for (int attempt = 0; attempt < 30; ++attempt) {
++    bool all_free = true;
++    for (const wchar_t* rel : critical_files) {
++      std::wstring full = install_dir + L"\\" + rel;
++      DWORD attrs = GetFileAttributesW(full.c_str());
++      if (attrs == INVALID_FILE_ATTRIBUTES) continue;
++      HANDLE hf = CreateFileW(full.c_str(), GENERIC_WRITE, 0, nullptr,
++                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
++      if (hf == INVALID_HANDLE_VALUE) {
++        all_free = false;
++        break;
++      }
++      CloseHandle(hf);
++    }
++    if (all_free) return true;
++    KillProcessesInDir(install_dir);
++    Sleep(200);
++  }
++  return false;
++}
++
++inline void LaunchUiAsDesktopUser(DWORD session_id,
++                                  const std::wstring& exe_path) {
++  if (session_id == 0xFFFFFFFF || session_id == 0) {
++    session_id = WTSGetActiveConsoleSessionId();
++  }
++  if (session_id == 0xFFFFFFFF) return;
++
++  HANDLE user_token = nullptr;
++  if (!WTSQueryUserToken(session_id, &user_token)) {
++    return;
++  }
++
++  HANDLE primary_token = nullptr;
++  if (DuplicateTokenEx(user_token, MAXIMUM_ALLOWED, nullptr,
++                       SecurityIdentification, TokenPrimary, &primary_token)) {
++    LPVOID env = nullptr;
++    CreateEnvironmentBlock(&env, primary_token, FALSE);
++    STARTUPINFOW si{};
++    si.cb = sizeof(si);
++    si.lpDesktop = const_cast<LPWSTR>(L"winsta0\\default");
++    PROCESS_INFORMATION pi{};
++    std::wstring cmd = L"\"" + exe_path + L"\"";
++    std::wstring work_dir = exe_path;
++    const auto slash = work_dir.find_last_of(L'\\');
++    if (slash != std::wstring::npos) {
++      work_dir = work_dir.substr(0, slash);
++    }
++    if (CreateProcessAsUserW(
++            primary_token, exe_path.c_str(), cmd.data(), nullptr, nullptr,
++            FALSE,
++            CREATE_UNICODE_ENVIRONMENT | NORMAL_PRIORITY_CLASS, env,
++            work_dir.c_str(), &si, &pi)) {
++      CloseHandle(pi.hThread);
++      CloseHandle(pi.hProcess);
++    }
++    if (env) DestroyEnvironmentBlock(env);
++    CloseHandle(primary_token);
++  }
++  CloseHandle(user_token);
++}
++
++// Pure Win32 out-of-process updater agent (runs from C:\ProgramData\RemotoControl\staging\
++// with ZERO handles to C:\Program Files\RemotoControl\ and ZERO DLL dependencies).
++inline DWORD RunStagedUpdate(const wchar_t* installer_path, DWORD session_id,
++                             const wchar_t* install_dir_raw) {
++  std::wstring install_dir(install_dir_raw);
++  while (!install_dir.empty() && install_dir.back() == L'\\') {
++    install_dir.pop_back();
++  }
++
++  // Give the UI process a brief moment to exit cleanly after IPC handoff.
++  Sleep(250);
++
++  // 1. Strictly stop the Windows service and poll until SERVICE_STOPPED.
++  StopServiceByName(L"RemotoControl");
++
++  // 2. Kill any remaining processes inside install_dir (including RuntimeBroker_remoto.exe).
++  KillProcessesInDir(install_dir);
++
++  // 3. Probe exclusive write locks on all critical binaries/DLLs (up to 6s).
++  WaitForWriteLocksReleased(install_dir);
++
++  // 4. Run Inno Setup silently from staging directory with /NO_RELAUNCH so we
++  //    relaunch the updated UI cleanly using the non-elevated desktop user token.
++  std::wstring installer_w(installer_path);
++  std::wstring work_dir = installer_w;
++  const auto slash = work_dir.find_last_of(L'\\');
++  if (slash != std::wstring::npos) {
++    work_dir = work_dir.substr(0, slash);
++  }
++  std::wstring log_path = work_dir + L"\\setup.log";
++  std::wstring cmd = L"\"" + installer_w +
++                     L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "
++                     L"/NO_RELAUNCH /LOG=\"" +
++                     log_path + L"\"";
++
++  STARTUPINFOW si{};
++  si.cb = sizeof(si);
++  PROCESS_INFORMATION pi{};
++  DWORD exit_code = ERROR_GEN_FAILURE;
++  if (CreateProcessW(installer_w.c_str(), cmd.data(), nullptr, nullptr, FALSE,
++                     CREATE_NO_WINDOW, nullptr, work_dir.c_str(), &si, &pi)) {
++    WaitForSingleObject(pi.hProcess, 180000);
++    GetExitCodeProcess(pi.hProcess, &exit_code);
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++  } else {
++    exit_code = GetLastError();
++  }
++
++  // 5. Relaunch updated RemotoControl.exe as the logged-in desktop user (fixes UIPI drag-drop).
++  std::wstring updated_exe = install_dir + L"\\RemotoControl.exe";
++  if (GetFileAttributesW(updated_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
++    LaunchUiAsDesktopUser(session_id, updated_exe);
++  }
++
++  // 6. Clean up staged installer package.
++  DeleteFileW(installer_path);
++  return exit_code;
++}
++
+ inline DWORD RunCommand(int count, wchar_t** args) {
+   constexpr int kRemoveArgumentCount = 4;
+   constexpr int kInstallArgumentCount = 5;
+@@ -144,20 +403,36 @@ inline DWORD RunCommand(int count, wchar_t** args) {
+       count == kInstallArgumentCount) {
+     return InstallService(args[3], args[4], rollback_on_failure);
+   }
++  if (operation == L"stop" && count == kRemoveArgumentCount) {
++    return StopServiceByName(args[3]);
++  }
+   if (operation == L"remove" && count == kRemoveArgumentCount) {
+     return RemoveService(args[3]);
+   }
+   return ERROR_BAD_ARGUMENTS;
+ }
+ 
+-// Keep these commands in the existing runner so installation/removal can control
+-// services before loading librustdesk.dll or initializing the UI. A Rust-side
+-// handler would first require that DLL to load. The header-only implementation
+-// keeps main.cpp as a dispatch hook without adding a CMake source entry; it is
+-// compiled into the existing EXE, not a separately packaged helper.
+ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
+-  constexpr std::wstring_view option = L"--service-control";
+   const std::wstring_view arguments(command_line);
++
++  constexpr std::wstring_view staged_opt = L"--run-staged-update";
++  if (arguments.compare(0, staged_opt.size(), staged_opt) == 0 &&
++      (arguments.size() == staged_opt.size() ||
++       arguments[staged_opt.size()] == L' ' ||
++       arguments[staged_opt.size()] == L'\t')) {
++    int count = 0;
++    wchar_t** args = CommandLineToArgvW(GetCommandLineW(), &count);
++    if (!args) return GetLastError();
++    DWORD res = ERROR_BAD_ARGUMENTS;
++    if (count >= 5) {
++      DWORD session_id = static_cast<DWORD>(_wtoi(args[3]));
++      res = RunStagedUpdate(args[2], session_id, args[4]);
++    }
++    LocalFree(args);
++    return res;
++  }
++
++  constexpr std::wstring_view option = L"--service-control";
+   if (arguments.compare(0, option.size(), option) != 0 ||
+       (arguments.size() > option.size() && arguments[option.size()] != L' ' &&
+        arguments[option.size()] != L'\t')) {
+@@ -172,7 +447,7 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
+   LocalFree(args);
+   if (result != ERROR_SUCCESS) {
+     std::fwprintf(stderr,
+-                  L"RustDesk service control failed with Windows error %lu\n",
++                  L"RemotoControl service control failed with Windows error %lu\n",
+                   result);
+   }
+   return result;
 diff --git a/src/client.rs b/src/client.rs
 index f66099d..84650f3 100644
 --- a/src/client.rs
@@ -5066,11 +1904,137 @@ index f66099d..84650f3 100644
          }
          let view_only = self.get_toggle_option("view-only");
          if view_only {
+diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
+index 6969ace..6914453 100644
+--- a/src/flutter_ffi.rs
++++ b/src/flutter_ffi.rs
+@@ -164,6 +164,9 @@ pub fn session_add_sync(
+     conn_token: Option<String>,
+     login_method: String,
+ ) -> SyncReturn<String> {
++    if crate::server::has_active_incoming_session() {
++        return SyncReturn("REMOTO_NESTING_BLOCKED".to_owned());
++    }
+     let add_res = session_add(
+         &session_id,
+         &id,
+@@ -2728,6 +2731,88 @@ pub fn main_max_encrypt_len() -> SyncReturn<usize> {
+     SyncReturn(max_encrypt_len())
+ }
+ 
++pub fn main_shutdown_and_exit_all() {
++    crate::remoto_lifecycle::shutdown_and_exit_all();
++}
++
++pub fn main_ensure_service_started() -> SyncReturn<bool> {
++    SyncReturn(crate::remoto_lifecycle::ensure_service_running_if_enabled())
++}
++
++pub fn main_verify_update_signature(
++    version: String,
++    tag: String,
++    exe_name: String,
++    sha256: String,
++    signature: String,
++) -> SyncReturn<bool> {
++    SyncReturn(crate::remoto_updater_service::verify_manifest_signature(
++        &version,
++        &tag,
++        &exe_name,
++        &sha256,
++        &signature,
++    ))
++}
++
++pub fn main_trigger_signed_update(
++    installer_path: String,
++    version: String,
++    tag: String,
++    exe_name: String,
++    sha256: String,
++    signature: String,
++) -> SyncReturn<String> {
++    match crate::remoto_updater_service::trigger_signed_update(
++        &installer_path,
++        &version,
++        &tag,
++        &exe_name,
++        &sha256,
++        &signature,
++    ) {
++        Ok(()) => SyncReturn("".to_owned()),
++        Err(e) => SyncReturn(e),
++    }
++}
++
++pub fn main_has_active_incoming_session() -> SyncReturn<bool> {
++    SyncReturn(crate::server::has_active_incoming_session())
++}
++
++pub fn main_set_privacy_curtain(on: bool) -> SyncReturn<bool> {
++    if on {
++        SyncReturn(crate::remoto_privacy::activate_privacy_curtain(true))
++    } else {
++        crate::remoto_privacy::deactivate_privacy_curtain();
++        SyncReturn(true)
++    }
++}
++
++pub fn main_is_privacy_curtain_active() -> SyncReturn<bool> {
++    SyncReturn(crate::remoto_privacy::is_privacy_curtain_active())
++}
++
++pub fn main_set_super_screen(on: bool) -> SyncReturn<String> {
++    if on {
++        match crate::remoto_superscreen::enable_super_screen() {
++            Ok(_) => SyncReturn("".to_owned()),
++            Err(e) => SyncReturn(e),
++        }
++    } else {
++        crate::remoto_superscreen::restore_super_screen_if_active();
++        SyncReturn("".to_owned())
++    }
++}
++
++pub fn main_is_super_screen_active() -> SyncReturn<bool> {
++    SyncReturn(crate::remoto_superscreen::is_super_screen_active())
++}
++
++pub fn main_get_active_display_count() -> SyncReturn<usize> {
++    SyncReturn(crate::remoto_superscreen::active_display_count())
++}
++
+ pub fn session_request_new_display_init_msgs(session_id: SessionID, display: usize) {
+     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+         session.request_init_msgs(display);
+diff --git a/src/ipc.rs b/src/ipc.rs
+index 16e8590..1f5d931 100644
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -383,6 +383,18 @@ pub enum Data {
+     MouseMoveTime(i64),
+     Authorize,
+     Close,
++    ApplySignedUpdate {
++        staged_installer: String,
++        version: String,
++        tag: String,
++        exe_name: String,
++        sha256: String,
++        signature: String,
++        session_id: u32,
++    },
++    SaveDisplayTopologySnapshot(Vec<u8>),
++    ClearDisplayTopologySnapshot,
++    RestoreDisplayTopology,
+     #[cfg(windows)]
+     SAS,
+     UserSid(Option<u32>),
 diff --git a/src/kcp_stream.rs b/src/kcp_stream.rs
-index b8f1017..7c858a2 100644
+index b8f1017..9734684 100644
 --- a/src/kcp_stream.rs
 +++ b/src/kcp_stream.rs
-@@ -184,6 +184,109 @@ impl KcpStream {
+@@ -184,6 +184,150 @@ impl KcpStream {
      }
  }
  
@@ -5087,13 +2051,47 @@ index b8f1017..7c858a2 100644
 +    /// How long to wait for the relay to pair both sides before falling back to TCP.
 +    pub const PAIR_TIMEOUT: Duration = Duration::from_millis(2500);
 +
++    fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
++        use sha2::{Digest, Sha256};
++        let mut k_block = [0u8; 64];
++        if key.len() > 64 {
++            let h = Sha256::digest(key);
++            k_block[..32].copy_from_slice(&h);
++        } else {
++            k_block[..key.len()].copy_from_slice(key);
++        }
++        let mut ipad = [0x36u8; 64];
++        let mut opad = [0x5cu8; 64];
++        for i in 0..64 {
++            ipad[i] ^= k_block[i];
++            opad[i] ^= k_block[i];
++        }
++        let mut inner = Sha256::new();
++        inner.update(ipad);
++        inner.update(data);
++        let inner_hash = inner.finalize();
++        let mut outer = Sha256::new();
++        outer.update(opad);
++        outer.update(inner_hash);
++        let out = outer.finalize();
++        let mut res = [0u8; 32];
++        res.copy_from_slice(&out);
++        res
++    }
++
 +    fn hello(role: u8, uuid: &str, key: &str) -> Vec<u8> {
-+        let mut v = Vec::with_capacity(8 + uuid.len() + key.len());
++        let mut v = Vec::with_capacity(8 + uuid.len() + 32);
 +        v.extend_from_slice(HELLO_MAGIC);
 +        v.push(role);
 +        v.extend_from_slice(uuid.as_bytes());
-+        v.push(0);
-+        v.extend_from_slice(key.as_bytes());
++        if !key.is_empty() {
++            v.push(0);
++            let mut auth_in = Vec::with_capacity(1 + uuid.len());
++            auth_in.push(role);
++            auth_in.extend_from_slice(uuid.as_bytes());
++            let mac = hmac_sha256(key.as_bytes(), &auth_in);
++            v.extend_from_slice(&mac);
++        }
 +        v
 +    }
 +
@@ -5110,12 +2108,19 @@ index b8f1017..7c858a2 100644
 +        let socket = {
 +            #[cfg(windows)]
 +            {
-+                let std_sock = if addr.is_ipv4() && !addr.ip().is_loopback() {
-+                    let s = std::net::UdpSocket::bind(
-+                        hbb_common::vpn_bypass::best_physical_nic()
-+                            .map(|nic| SocketAddr::new(std::net::IpAddr::V4(nic.ip), 0))
-+                            .unwrap_or(bind),
-+                    )?;
++                let exempt = hbb_common::vpn_bypass::is_exempt_destination(addr.ip());
++                let std_sock = if !exempt && hbb_common::vpn_bypass::is_vpn_bypass_enabled() {
++                    let target_bind = hbb_common::vpn_bypass::best_physical_nic()
++                        .and_then(|nic| {
++                            if addr.is_ipv4() {
++                                Some(SocketAddr::new(std::net::IpAddr::V4(nic.ip), 0))
++                            } else {
++                                nic.ipv6
++                                    .map(|v6| SocketAddr::new(std::net::IpAddr::V6(v6), 0))
++                            }
++                        })
++                        .unwrap_or(bind);
++                    let s = std::net::UdpSocket::bind(target_bind)?;
 +                    use std::os::windows::io::AsRawSocket;
 +                    let _ = hbb_common::vpn_bypass::apply_to_raw_socket(
 +                        s.as_raw_socket() as usize,
@@ -5247,11 +2252,155 @@ index 0f03b26..1368bb9 100644
  ];
  
  pub(crate) fn cjk_ui_unavailable() -> bool {
+diff --git a/src/lib.rs b/src/lib.rs
+index f6e48a1..be723b1 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -78,3 +78,7 @@ pub mod privacy_mode;
+ pub mod virtual_display_manager;
+ 
+ mod kcp_stream;
++pub mod remoto_lifecycle;
++pub mod remoto_privacy;
++pub mod remoto_superscreen;
++pub mod remoto_updater_service;
+diff --git a/src/platform/windows.rs b/src/platform/windows.rs
+index ade1629..54ad070 100644
+--- a/src/platform/windows.rs
++++ b/src/platform/windows.rs
+@@ -695,6 +695,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
+     // Tell the system that the service is running now
+     status_handle.set_service_status(next_status)?;
+ 
++    // Self-heal multi-monitor topology if previous session crashed or rebooted during Super-Screen.
++    crate::remoto_superscreen::restore_from_disk_snapshot();
++
+     let mut session_id = unsafe { get_current_session(share_rdp()) };
+     log::info!("session id {}", session_id);
+     let mut h_process = launch_server(session_id, true).await.unwrap_or(NULL);
+@@ -736,6 +739,43 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
+                                 log::info!("close received");
+                                 break;
+                             }
++                            ipc::Data::ApplySignedUpdate {
++                                staged_installer,
++                                version,
++                                tag,
++                                exe_name,
++                                sha256,
++                                signature,
++                                session_id: req_sid,
++                            } => {
++                                let sid = if req_sid != 0 && req_sid != 0xFFFF_FFFF {
++                                    req_sid
++                                } else {
++                                    session_id
++                                };
++                                if let Err(err) =
++                                    crate::remoto_updater_service::handle_service_apply_update(
++                                        &staged_installer,
++                                        &version,
++                                        &tag,
++                                        &exe_name,
++                                        &sha256,
++                                        &signature,
++                                        sid,
++                                    )
++                                {
++                                    log::error!("ApplySignedUpdate rejected: {}", err);
++                                }
++                            }
++                            ipc::Data::SaveDisplayTopologySnapshot(bytes) => {
++                                crate::remoto_superscreen::write_snapshot_to_disk(&bytes);
++                            }
++                            ipc::Data::ClearDisplayTopologySnapshot => {
++                                crate::remoto_superscreen::clear_snapshot_on_disk();
++                            }
++                            ipc::Data::RestoreDisplayTopology => {
++                                crate::remoto_superscreen::restore_from_disk_snapshot();
++                            }
+                             ipc::Data::SAS => {
+                                 send_sas();
+                             }
+@@ -783,6 +823,8 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
+                             && exit_code != STILL_ACTIVE
+                             && CloseHandle(h_process) == TRUE)
+                     {
++                        // Self-heal multi-monitor topology if --server crashed or was force-killed.
++                        crate::remoto_superscreen::restore_from_disk_snapshot();
+                         match launch_server(session_id, !close_sent).await {
+                             Ok(ptr) => {
+                                 h_process = ptr;
+@@ -3465,8 +3507,6 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
+         "
+ chcp 65001
+ taskkill /F /IM {app_name}.exe{filter}
+-{tray_shortcut_commands}
+-copy /Y \"%RUSTDESK_OUTPUT_DIR%\\{app_name} Tray.lnk\" \"%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\\"
+ {import_config}
+ {create_service}
+     ",
+@@ -4153,7 +4193,7 @@ fn run_after_run_cmds(silent: bool) {
+     if !silent {
+         log::debug!("Spawn new window");
+         allow_err!(std::process::Command::new("cmd")
+-            .args(&["/c", "timeout", "/t", "2", "&", &format!("{exe}")])
++            .args(&["/c", "timeout", "/t", "2", "&", &format!("\"{exe}\"")])
+             .creation_flags(winapi::um::winbase::CREATE_NO_WINDOW)
+             .spawn());
+     }
+diff --git a/src/privacy_mode/win_topmost_window.rs b/src/privacy_mode/win_topmost_window.rs
+index c8f865e..fec0530 100644
+--- a/src/privacy_mode/win_topmost_window.rs
++++ b/src/privacy_mode/win_topmost_window.rs
+@@ -30,10 +30,10 @@ use winapi::{
+ pub(super) const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_mag";
+ 
+ pub const ORIGIN_PROCESS_EXE: &'static str = "C:\\Windows\\System32\\RuntimeBroker.exe";
+-pub const WIN_TOPMOST_INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_rustdesk.exe";
++pub const WIN_TOPMOST_INJECTED_PROCESS_EXE: &'static str = "RuntimeBroker_remoto.exe";
+ pub const INJECTED_PROCESS_EXE: &'static str = WIN_TOPMOST_INJECTED_PROCESS_EXE;
+-pub(super) const PRIVACY_WINDOW_CLASS: &'static str = "RustDeskPrivacyWindowClass";
+-pub(super) const PRIVACY_WINDOW_NAME: &'static str = "RustDeskPrivacyWindow";
++pub(super) const PRIVACY_WINDOW_CLASS: &'static str = "RemotoPrivacyWindowClass";
++pub(super) const PRIVACY_WINDOW_NAME: &'static str = "RemotoPrivacyWindow";
+ const PRIVACY_WINDOW_WAIT_MILLIS: u128 = 1_000;
+ const PRIVACY_WINDOW_WAIT_EXTRA_MONITOR_MILLIS: u128 = 500;
+ const PRIVACY_WINDOW_POLL_INTERVAL_MILLIS: u64 = 100;
 diff --git a/src/server.rs b/src/server.rs
-index a25c9cb..24b3534 100644
+index a25c9cb..c63bcd2 100644
 --- a/src/server.rs
 +++ b/src/server.rs
-@@ -408,13 +408,26 @@ async fn create_relay_connection_(
+@@ -86,6 +86,28 @@ pub mod printer_service;
+ pub type Childs = Arc<Mutex<Vec<std::process::Child>>>;
+ type ConnMap = HashMap<i32, ConnInner>;
+ 
++static ACTIVE_INCOMING_SESSIONS: std::sync::atomic::AtomicUsize =
++    std::sync::atomic::AtomicUsize::new(0);
++
++pub fn inc_active_incoming_sessions() -> usize {
++    ACTIVE_INCOMING_SESSIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
++}
++
++pub fn dec_active_incoming_sessions() -> usize {
++    let prev = ACTIVE_INCOMING_SESSIONS
++        .fetch_update(
++            std::sync::atomic::Ordering::SeqCst,
++            std::sync::atomic::Ordering::SeqCst,
++            |v| Some(v.saturating_sub(1)),
++        )
++        .unwrap_or(0);
++    prev.saturating_sub(1)
++}
++
++pub fn has_active_incoming_session() -> bool {
++    ACTIVE_INCOMING_SESSIONS.load(std::sync::atomic::Ordering::SeqCst) > 0
++}
++
+ #[derive(Clone, Default)]
+ pub struct ConnectionMeta {
+     pub control_permissions: Option<ControlPermissions>,
+@@ -408,13 +430,26 @@ async fn create_relay_connection_(
      // The proxy's address family does not constrain the relay target.
      let relay_server = crate::check_port(relay_server, RELAY_PORT);
      let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
@@ -5279,6 +2428,71 @@ index a25c9cb..24b3534 100644
      msg_out.set_request_relay(RequestRelay {
          licence_key,
          uuid,
+diff --git a/src/server/connection.rs b/src/server/connection.rs
+index d095d01..bf1fd8f 100644
+--- a/src/server/connection.rs
++++ b/src/server/connection.rs
+@@ -3006,6 +3006,12 @@ impl Connection<'_> {
+     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+     fn try_start_cm_ipc(&mut self) {
+         if let Some(p) = self.start_cm_ipc_para.take() {
++            crate::server::inc_active_incoming_sessions();
++            if Config::get_option("remoto-auto-privacy") == "Y"
++                && Config::get_option("remoto-allow-privacy") != "N"
++            {
++                crate::remoto_privacy::activate_privacy_curtain(true);
++            }
+             tokio::spawn(async move {
+                 #[cfg(windows)]
+                 let tx_from_cm_clone = p.tx_from_cm.clone();
+@@ -4988,6 +4994,26 @@ impl Connection<'_> {
+     }
+ 
+     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
++        if t.impl_key == "remoto_privacy" {
++            if t.on {
++                if Config::get_option("remoto-allow-privacy") != "N" {
++                    crate::remoto_privacy::activate_privacy_curtain(true);
++                }
++            } else {
++                crate::remoto_privacy::deactivate_privacy_curtain();
++            }
++            return;
++        }
++        if t.impl_key == "remoto_superscreen" {
++            if t.on {
++                if let Err(e) = crate::remoto_superscreen::enable_super_screen() {
++                    log::warn!("Failed to enable super screen: {}", e);
++                }
++            } else {
++                crate::remoto_superscreen::restore_super_screen_if_active();
++            }
++            return;
++        }
+         if t.on {
+             self.turn_on_privacy(t.impl_key).await;
+         } else {
+@@ -5546,6 +5572,10 @@ impl Connection<'_> {
+             return;
+         }
+         self.closed = true;
++        if crate::server::dec_active_incoming_sessions() == 0 {
++            crate::remoto_privacy::deactivate_privacy_curtain();
++            crate::remoto_superscreen::restore_super_screen_if_active();
++        }
+         #[cfg(windows)]
+         self.privacy_preparation.take();
+         // If voice A,B -> C, and A,B has voice call
+@@ -6666,6 +6696,9 @@ async fn start_ipc(
+         stream = Some(s);
+     }
+     if stream.is_none() {
++        #[cfg(windows)]
++        let args: Vec<&str> = vec![];
++        #[cfg(not(windows))]
+         let args = vec!["--cm"];
+         let run_done;
+         if crate::platform::is_root() {
 diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
 index 96ffa63..01e9986 100644
 --- a/src/server/video_qos.rs
@@ -5399,6 +2613,42 @@ index a13aebb..e084bc0 100644
              // break if all connections have received current frame
              if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
                  break;
+diff --git a/src/tray.rs b/src/tray.rs
+index 50e2de0..b4e6722 100644
+--- a/src/tray.rs
++++ b/src/tray.rs
+@@ -200,22 +200,18 @@ fn make_tray() -> hbb_common::ResultType<()> {
+                     // this process with `std::process::exit`, which skips the
+                     // destructor that would remove it, leaving a ghost icon behind.
+                     #[cfg(windows)]
+-                    let _ = _tray_icon
+-                        .lock()
+-                        .unwrap()
+-                        .as_mut()
+-                        .map(|t| t.set_visible(false));
++                    {
++                        let _ = _tray_icon
++                            .lock()
++                            .unwrap()
++                            .as_mut()
++                            .map(|t| t.set_visible(false));
++                        crate::remoto_lifecycle::shutdown_and_exit_all();
++                    }
++                    #[cfg(not(windows))]
+                     if !crate::platform::uninstall_service(false, false) {
+                         *control_flow = ControlFlow::Exit;
+                     }
+-                    // Still alive, so stopping the service failed or was cancelled
+-                    // in the UAC prompt. Show the icon again.
+-                    #[cfg(windows)]
+-                    let _ = _tray_icon
+-                        .lock()
+-                        .unwrap()
+-                        .as_mut()
+-                        .map(|t| t.set_visible(true));
+                 } else if event.id == open_i.id() {
+                     open_func();
+                 }
 diff --git a/src/ui_interface.rs b/src/ui_interface.rs
 index 4f3a5ef..46ec16d 100644
 --- a/src/ui_interface.rs

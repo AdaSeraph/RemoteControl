@@ -1,11 +1,11 @@
 ; One-click Windows x64 installer for RemotoControl (Pure-UDP)
 ; Installs to C:\Program Files\RemotoControl (isolated from official RustDesk),
-; registers & starts the RemotoControl Windows service automatically (no second
-; "Install" step inside the app), and supports /VERYSILENT in-app hot-updates
-; with automatic relaunch.
+; registers & starts the RemotoControl Windows service via native C++ --service-control
+; (granting Interactive User start/stop DACL for 0-UAC exit & restart), and supports
+; /VERYSILENT out-of-process hot-updates with zero file-lock conflicts.
 
 #ifndef AppVersion
-  #define AppVersion "3.1.0"
+  #define AppVersion "3.2.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\rustdesk\flutter\build\windows\x64\runner\Release"
@@ -14,7 +14,7 @@
   #define OutputDir "..\release-out"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "RemotoControl-v3.1.0-win64"
+  #define OutputBaseFilename "RemotoControl-v3.2.0-win64"
 #endif
 
 [Setup]
@@ -33,8 +33,6 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 WizardStyle=modern
-; Disable Windows Restart Manager so it never blocks on the SYSTEM service or --tray helper.
-; We cleanly stop the service and terminate all RemotoControl.exe processes ourselves below.
 CloseApplications=no
 RestartApplications=no
 
@@ -52,31 +50,46 @@ Name: "{group}\RemotoControl"; Filename: "{app}\RemotoControl.exe"
 Name: "{autodesktop}\RemotoControl"; Filename: "{app}\RemotoControl.exe"; Tasks: desktopicon
 
 [Run]
-; Install & start the background Windows service during setup so no in-app install is ever needed.
-Filename: "{app}\RemotoControl.exe"; Parameters: "--install-service"; StatusMsg: "Installing RemotoControl service..."; Flags: runhidden waituntilterminated
+; Install & start the background Windows service cleanly via pure C++ --service-control
+; (no secondary taskkill, no unquoted cmd /c relaunch race, sets IU start/stop DACL).
+Filename: "{app}\RemotoControl.exe"; Parameters: "--service-control create-service RemotoControl ""{app}\RemotoControl.exe"""; StatusMsg: "Installing RemotoControl service..."; Flags: runhidden waituntilterminated
 ; Interactive install: offer launch checkbox on finish page (as logged-in desktop user).
 Filename: "{app}\RemotoControl.exe"; Description: "{cm:LaunchProgram,RemotoControl}"; Flags: nowait postinstall runasoriginaluser skipifsilent
-; Silent hot-update (/VERYSILENT): automatically relaunch updated client as logged-in desktop user.
-Filename: "{app}\RemotoControl.exe"; Flags: nowait runasoriginaluser skipifnotsilent
+; Silent install fallback (when NOT invoked by updater_agent with /NO_RELAUNCH): relaunch as original user.
+Filename: "{app}\RemotoControl.exe"; Flags: nowait runasoriginaluser skipifnotsilent; Check: ShouldRelaunchAfterSilent
 
 [UninstallRun]
-Filename: "{app}\RemotoControl.exe"; Parameters: "--uninstall-service"; RunOnceId: "UninstallService"; Flags: runhidden waituntilterminated
+Filename: "{app}\RemotoControl.exe"; Parameters: "--service-control remove RemotoControl"; RunOnceId: "UninstallService"; Flags: runhidden waituntilterminated
 
 [Code]
+function ShouldRelaunchAfterSilent: Boolean;
+begin
+  Result := Pos('/NO_RELAUNCH', UpperCase(GetCmdTail)) = 0;
+end;
+
 procedure StopAllRemotoProcesses;
 var
   ResultCode: Integer;
   I: Integer;
+  AppExe: String;
 begin
-  // Stop service first so it does not respawn --tray or helper processes.
-  Exec('sc.exe', 'stop RemotoControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('net.exe', 'stop RemotoControl /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // Terminate all RemotoControl.exe instances (main UI, --tray, --cm, --server).
-  for I := 1 to 3 do begin
-    Exec('taskkill.exe', '/F /IM RemotoControl.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(350);
+  // Prefer native --service-control stop which polls strictly until SERVICE_STOPPED.
+  AppExe := ExpandConstant('{app}\RemotoControl.exe');
+  if FileExists(AppExe) then begin
+    Exec(AppExe, '--service-control stop RemotoControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end else begin
+    Exec('sc.exe', 'stop RemotoControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('net.exe', 'stop RemotoControl /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
-  Sleep(500);
+
+  // Terminate all RemotoControl.exe and privacy broker processes cleanly.
+  for I := 1 to 4 do begin
+    Exec('taskkill.exe', '/F /IM RemotoControl.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('taskkill.exe', '/F /IM RuntimeBroker_remoto.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec('taskkill.exe', '/F /IM RuntimeBroker_rustdesk.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(300);
+  end;
+  Sleep(400);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
