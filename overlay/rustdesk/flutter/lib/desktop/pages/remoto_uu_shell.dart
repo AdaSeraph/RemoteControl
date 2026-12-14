@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -810,7 +809,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   () => _showTrustDeviceDialog(
                     initialId: device.id,
                     initialAlias: device.alias,
-                    initialPassword: device.password,
+                    initialPassword: '',
                     isEdit: true,
                   ),
                 ),
@@ -1322,7 +1321,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                     _showTrustDeviceDialog(
                       initialId: device.id,
                       initialAlias: device.alias,
-                      initialPassword: device.password,
+                      initialPassword: '',
                       isEdit: true,
                     );
                   }
@@ -1353,7 +1352,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  device.password.isNotEmpty ? '已信任 · 免密直连' : '已信任设备',
+                  bind.mainGetPeerOptionSync(id: device.id, key: 'password').isNotEmpty
+                      ? rt('已信任 · 免密直连', 'Trusted · Direct')
+                      : rt('已信任设备', 'Trusted Device'),
                   style: const TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w500,
@@ -1456,7 +1457,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                           onTap: () => _showTrustDeviceDialog(
                             initialId: device.id,
                             initialAlias: device.alias,
-                            initialPassword: device.password,
+                            initialPassword: '',
                             isEdit: true,
                           ),
                         ),
@@ -1680,7 +1681,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       _showTrustDeviceDialog(
                         initialId: device.id,
                         initialAlias: device.alias,
-                        initialPassword: device.password,
+                        initialPassword: '',
                         isEdit: true,
                       );
                     } else if (v == 'remove') {
