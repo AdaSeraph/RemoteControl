@@ -33,7 +33,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 WizardStyle=modern
-CloseApplications=yes
+; Disable Windows Restart Manager so it never blocks on the SYSTEM service or --tray helper.
+; We cleanly stop the service and terminate all RemotoControl.exe processes ourselves below.
+CloseApplications=no
 RestartApplications=no
 
 [Languages]
@@ -52,22 +54,33 @@ Name: "{autodesktop}\RemotoControl"; Filename: "{app}\RemotoControl.exe"; Tasks:
 [Run]
 ; Install & start the background Windows service during setup so no in-app install is ever needed.
 Filename: "{app}\RemotoControl.exe"; Parameters: "--install-service"; StatusMsg: "Installing RemotoControl service..."; Flags: runhidden waituntilterminated
-; Interactive install: offer launch checkbox on finish page.
-Filename: "{app}\RemotoControl.exe"; Description: "{cm:LaunchProgram,RemotoControl}"; Flags: nowait postinstall skipifsilent
-; Silent hot-update (/VERYSILENT): automatically relaunch updated client.
-Filename: "{app}\RemotoControl.exe"; Flags: nowait skipifnotsilent
+; Interactive install: offer launch checkbox on finish page (as logged-in desktop user).
+Filename: "{app}\RemotoControl.exe"; Description: "{cm:LaunchProgram,RemotoControl}"; Flags: nowait postinstall runasoriginaluser skipifsilent
+; Silent hot-update (/VERYSILENT): automatically relaunch updated client as logged-in desktop user.
+Filename: "{app}\RemotoControl.exe"; Flags: nowait runasoriginaluser skipifnotsilent
 
 [UninstallRun]
 Filename: "{app}\RemotoControl.exe"; Parameters: "--uninstall-service"; RunOnceId: "UninstallService"; Flags: runhidden waituntilterminated
 
 [Code]
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+procedure StopAllRemotoProcesses;
 var
   ResultCode: Integer;
+  I: Integer;
+begin
+  // Stop service first so it does not respawn --tray or helper processes.
+  Exec('sc.exe', 'stop RemotoControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('net.exe', 'stop RemotoControl /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Terminate all RemotoControl.exe instances (main UI, --tray, --cm, --server).
+  for I := 1 to 3 do begin
+    Exec('taskkill.exe', '/F /IM RemotoControl.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(350);
+  end;
+  Sleep(500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  // Stop any existing RemotoControl service & processes cleanly before replacing binaries.
-  Exec('sc.exe', 'stop RemotoControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM RemotoControl.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(700);
+  StopAllRemotoProcesses;
 end;

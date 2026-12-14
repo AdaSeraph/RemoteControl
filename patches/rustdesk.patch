@@ -4353,10 +4353,10 @@ index 725be58..f9b99cf 100644
          future: toolbarCodec(context, id, ffi),
 diff --git a/flutter/lib/utils/remoto_updater.dart b/flutter/lib/utils/remoto_updater.dart
 new file mode 100644
-index 0000000..24c7562
+index 0000000..a78ecc0
 --- /dev/null
 +++ b/flutter/lib/utils/remoto_updater.dart
-@@ -0,0 +1,618 @@
+@@ -0,0 +1,627 @@
 +import 'dart:async';
 +import 'dart:convert';
 +import 'dart:io';
@@ -4581,14 +4581,23 @@ index 0000000..24c7562
 +        }
 +      }
 +
-+      statusText.value = '校验通过，正在静默更新并重启...';
++      statusText.value = '校验通过，正在请求管理员权限并静默更新...';
 +      if (Platform.isWindows) {
-+        await Process.start(
-+          outFile.path,
-+          const ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
-+          mode: ProcessStartMode.detached,
++        // Admin-manifest installers require ShellExecute (RunAs) rather than CreateProcess.
++        final escapedPath = outFile.path.replaceAll("'", "''");
++        final psCmd =
++            "Start-Process -FilePath '$escapedPath' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Verb RunAs";
++        final res = await Process.run(
++          'powershell.exe',
++          ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd],
 +        );
-+        await Future.delayed(const Duration(milliseconds: 350));
++        if (res.exitCode != 0) {
++          statusText.value = '未能启动更新程序（可能已取消权限授权），请重试';
++          downloading.value = false;
++          return;
++        }
++        statusText.value = '更新程序已启动，正在关闭当前客户端...';
++        await Future.delayed(const Duration(milliseconds: 300));
 +        exit(0);
 +      } else {
 +        statusText.value = '已下载到: ${outFile.path}';
