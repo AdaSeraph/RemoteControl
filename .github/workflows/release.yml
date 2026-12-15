@@ -168,7 +168,7 @@ jobs:
           flutter_rust_bridge_codegen --llvm-path "C:\Program Files\LLVM" --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cd flutter
-          dart analyze --no-fatal-infos --no-fatal-warnings lib/desktop/pages/remoto_uu_shell.dart lib/utils/remoto_updater.dart lib/utils/remoto_i18n.dart lib/desktop/widgets/remote_toolbar.dart
+          dart analyze --no-fatal-warnings lib/desktop/pages/remoto_uu_shell.dart lib/utils/remoto_updater.dart lib/utils/remoto_i18n.dart lib/desktop/widgets/remote_toolbar.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build RustDesk + Flutter (Windows x64)
