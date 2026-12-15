@@ -262,16 +262,18 @@ mod win {
         crate::remoto_privacy::deactivate_privacy_curtain();
         crate::remoto_superscreen::restore_super_screen_if_active();
 
-        // 2. Gracefully notify --tray, --cm, --server, and --service via IPC.
+        // 2. Gracefully notify --cm, --server, and --service via IPC.
         let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
         if let Ok(rt) = rt {
             rt.block_on(async {
-                let _ = crate::ipc::send_close_async(crate::POSTFIX_TRAY).await;
-                let _ = crate::ipc::send_close_async(crate::POSTFIX_CM).await;
-                let _ = crate::ipc::send_close_async("").await;
-                let _ = crate::ipc::send_close_async(crate::POSTFIX_SERVICE).await;
+                for postfix in ["_cm", "", crate::POSTFIX_SERVICE] {
+                    if let Ok(mut conn) = crate::ipc::connect(400, postfix).await {
+                        let _ = conn.send(&crate::ipc::Data::Close).await;
+                    }
+                }
+                hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
             });
         }
 

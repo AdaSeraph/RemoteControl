@@ -9,7 +9,7 @@
 //!    and runs `--run-staged-update` (handled in pure C++ Win32 before loading any DLL),
 //!    guaranteeing ZERO file/directory lock contention on `C:\Program Files\RemotoControl\`.
 
-use base64::Engine as _;
+use hbb_common::base64::{self, Engine as _};
 use hbb_common::log;
 use hbb_common::sodiumoxide::crypto::sign::ed25519;
 use sha2::{Digest, Sha256};
@@ -44,6 +44,7 @@ pub fn verify_manifest_signature(
     sha256: &str,
     signature_b64: &str,
 ) -> bool {
+    let _ = hbb_common::sodiumoxide::init();
     let Ok(pk_bytes) = base64::engine::general_purpose::STANDARD.decode(REMOTO_UPDATE_PUBKEY_B64)
     else {
         return false;
@@ -55,7 +56,7 @@ pub fn verify_manifest_signature(
     else {
         return false;
     };
-    let Some(sig) = ed25519::Signature::from_slice(&sig_bytes) else {
+    let Ok(sig) = ed25519::Signature::from_bytes(&sig_bytes) else {
         return false;
     };
     let msg = canonical_manifest_message(version, tag, exe_name, sha256);
