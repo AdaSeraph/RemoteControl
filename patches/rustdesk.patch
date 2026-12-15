@@ -724,7 +724,7 @@ index 6440e55..cec71bb 100644
            );
    }
 diff --git a/flutter/lib/desktop/pages/server_page.dart b/flutter/lib/desktop/pages/server_page.dart
-index eeb51b6..545135b 100644
+index eeb51b6..d222233 100644
 --- a/flutter/lib/desktop/pages/server_page.dart
 +++ b/flutter/lib/desktop/pages/server_page.dart
 @@ -2,6 +2,7 @@
@@ -735,7 +735,15 @@ index eeb51b6..545135b 100644
  
  import 'package:flutter/material.dart';
  import 'package:flutter_hbb/common/widgets/audio_input.dart';
-@@ -125,6 +126,8 @@ class ConnectionManagerState extends State<ConnectionManager>
+@@ -21,6 +22,7 @@ import '../../common/widgets/chat_page.dart';
+ import '../../models/file_model.dart';
+ import '../../models/platform_model.dart';
+ import '../../models/server_model.dart';
++import '../../utils/remoto_i18n.dart';
+ 
+ /// Set only by this window's own close control, and only once the user has confirmed. Any other
+ /// way the window can go - a session logout closing every window, the window manager, a native
+@@ -125,6 +127,8 @@ class ConnectionManagerState extends State<ConnectionManager>
      with WidgetsBindingObserver {
    final RxBool _controlPageBlock = false.obs;
    final RxBool _sidePageBlock = false.obs;
@@ -744,7 +752,7 @@ index eeb51b6..545135b 100644
  
    ConnectionManagerState() {
      gFFI.serverModel.tabController.onSelected = (client_id_str) {
-@@ -163,15 +166,391 @@ class ConnectionManagerState extends State<ConnectionManager>
+@@ -163,15 +167,400 @@ class ConnectionManagerState extends State<ConnectionManager>
    void initState() {
      gFFI.serverModel.updateClientState();
      WidgetsBinding.instance.addObserver(this);
@@ -841,13 +849,13 @@ index eeb51b6..545135b 100644
 +                  ),
 +                ),
 +                IconButton(
-+                  tooltip: '最小化',
++                  tooltip: rt('最小化', 'Minimize'),
 +                  icon: Icon(Icons.remove_rounded, size: 17, color: subColor),
 +                  splashRadius: 15,
 +                  onPressed: () => windowManager.minimize(),
 +                ),
 +                IconButton(
-+                  tooltip: '关闭',
++                  tooltip: rt('关闭', 'Close'),
 +                  icon: Icon(Icons.close_rounded, size: 17, color: subColor),
 +                  splashRadius: 15,
 +                  onPressed: () => handleWindowCloseButton(),
@@ -888,9 +896,9 @@ index eeb51b6..545135b 100644
 +                            crossAxisAlignment: CrossAxisAlignment.baseline,
 +                            textBaseline: TextBaseline.alphabetic,
 +                            children: [
-+                              const Text(
-+                                '本机被控中',
-+                                style: TextStyle(
++                              Text(
++                                rt('本机被控中', 'Being Controlled'),
++                                style: const TextStyle(
 +                                  color: Colors.white,
 +                                  fontSize: 22,
 +                                  fontWeight: FontWeight.w700,
@@ -911,8 +919,11 @@ index eeb51b6..545135b 100644
 +                          const SizedBox(height: 8),
 +                          Text(
 +                            activeClients.isEmpty
-+                                ? '远控会话已结束'
-+                                : '当前有 ${activeClients.length} 台设备正在控制此电脑',
++                                ? rt('远控会话已结束', 'Remote session ended')
++                                : rt(
++                                    '当前有 ${activeClients.length} 台设备正在控制此电脑',
++                                    '${activeClients.length} device(s) currently controlling this PC',
++                                  ),
 +                            style: TextStyle(
 +                              color: Colors.white.withOpacity(0.92),
 +                              fontSize: 13.5,
@@ -939,9 +950,9 @@ index eeb51b6..545135b 100644
 +                          shape: RoundedRectangleBorder(
 +                              borderRadius: BorderRadius.circular(6)),
 +                        ),
-+                        child: const Text(
-+                          '断开所有远控',
-+                          style: TextStyle(
++                        child: Text(
++                          rt('断开所有远控', 'Disconnect All'),
++                          style: const TextStyle(
 +                              fontSize: 13, fontWeight: FontWeight.w500),
 +                        ),
 +                      ),
@@ -959,7 +970,7 @@ index eeb51b6..545135b 100644
 +                crossAxisAlignment: CrossAxisAlignment.start,
 +                children: [
 +                  Text(
-+                    '控制端设备',
++                    rt('控制端设备', 'Connected Controllers'),
 +                    style: TextStyle(
 +                      fontSize: 12.5,
 +                      fontWeight: FontWeight.w500,
@@ -976,13 +987,16 @@ index eeb51b6..545135b 100644
 +                        final start = _connectedAt[client.id] ?? now;
 +                        final elapsed = now.difference(start);
 +                        final modeLabel = client.isFileTransfer
-+                            ? '文件传输'
-+                            : (client.isTerminal ? '终端' : '远程控制');
++                            ? rt('文件传输', 'File Transfer')
++                            : (client.isTerminal
++                                ? rt('终端', 'Terminal')
++                                : rt('远程控制', 'Remote Control'));
 +                        final displayName = client.name.trim().isNotEmpty
 +                            ? client.name.trim()
 +                            : (client.peerId.isNotEmpty
 +                                ? client.peerId
-+                                : '远控设备 #${client.id}');
++                                : rt('远控设备 #${client.id}',
++                                    'Controller #${client.id}'));
 +                        return Container(
 +                          padding: const EdgeInsets.symmetric(
 +                              horizontal: 16, vertical: 14),
@@ -1042,8 +1056,11 @@ index eeb51b6..545135b 100644
 +                                        const SizedBox(width: 8),
 +                                        Text(
 +                                          client.disconnected
-+                                              ? '已断开'
-+                                              : '连接时长 ${_formatDuration(elapsed)}',
++                                              ? rt('已断开', 'Disconnected')
++                                              : rt(
++                                                  '连接时长 ${_formatDuration(elapsed)}',
++                                                  'Duration ${_formatDuration(elapsed)}',
++                                                ),
 +                                          style: TextStyle(
 +                                            fontSize: 12,
 +                                            color: subColor,
@@ -1075,8 +1092,8 @@ index eeb51b6..545135b 100644
 +                                          borderRadius:
 +                                              BorderRadius.circular(6)),
 +                                    ),
-+                                    child: const Text('接受',
-+                                        style: TextStyle(fontSize: 12.5)),
++                                    child: Text(rt('接受', 'Accept'),
++                                        style: const TextStyle(fontSize: 12.5)),
 +                                  ),
 +                                ),
 +                                const SizedBox(width: 8),
@@ -1095,8 +1112,8 @@ index eeb51b6..545135b 100644
 +                                          borderRadius:
 +                                              BorderRadius.circular(6)),
 +                                    ),
-+                                    child: const Text('拒绝',
-+                                        style: TextStyle(fontSize: 12.5)),
++                                    child: Text(rt('拒绝', 'Dismiss'),
++                                        style: const TextStyle(fontSize: 12.5)),
 +                                  ),
 +                                ),
 +                              ] else if (!client.disconnected)
@@ -1114,8 +1131,8 @@ index eeb51b6..545135b 100644
 +                                          borderRadius:
 +                                              BorderRadius.circular(6)),
 +                                    ),
-+                                    child: const Text('断开远控',
-+                                        style: TextStyle(fontSize: 12.5)),
++                                    child: Text(rt('断开远控', 'Disconnect'),
++                                        style: const TextStyle(fontSize: 12.5)),
 +                                  ),
 +                                ),
 +                            ],
@@ -1136,7 +1153,7 @@ index eeb51b6..545135b 100644
    @override
    Widget build(BuildContext context) {
      final serverModel = Provider.of<ServerModel>(context);
-@@ -197,7 +576,12 @@ class ConnectionManagerState extends State<ConnectionManager>
+@@ -197,7 +586,12 @@ class ConnectionManagerState extends State<ConnectionManager>
          : Listener(
              onPointerDown: pointerHandler,
              onPointerMove: pointerHandler,
@@ -1150,7 +1167,7 @@ index eeb51b6..545135b 100644
                showTitle: false,
                showMaximize: false,
                showMinimize: true,
-@@ -272,8 +656,7 @@ class ConnectionManagerState extends State<ConnectionManager>
+@@ -272,8 +666,7 @@ class ConnectionManagerState extends State<ConnectionManager>
                    );
                  },
                ),
@@ -1161,7 +1178,7 @@ index eeb51b6..545135b 100644
  
    Widget buildSidePage() {
 diff --git a/flutter/lib/desktop/widgets/remote_toolbar.dart b/flutter/lib/desktop/widgets/remote_toolbar.dart
-index 725be58..3eb64e8 100644
+index 725be58..ee26929 100644
 --- a/flutter/lib/desktop/widgets/remote_toolbar.dart
 +++ b/flutter/lib/desktop/widgets/remote_toolbar.dart
 @@ -17,6 +17,7 @@ import 'package:debounce_throttle/debounce_throttle.dart';
@@ -1247,7 +1264,7 @@ index 725be58..3eb64e8 100644
 +
 +        return _SubmenuButton(
 +          ffi: widget.ffi,
-+          child: const Text('帧率 (FPS)'),
++          child: Text(rt('帧率 (FPS)', 'Frame Rate (FPS)')),
 +          menuChildren: const [30, 60, 120]
 +              .map((fps) => RdoMenuButton<int>(
 +                    value: fps,
@@ -2257,7 +2274,7 @@ index f6e48a1..be723b1 100644
 +pub mod remoto_superscreen;
 +pub mod remoto_updater_service;
 diff --git a/src/platform/windows.rs b/src/platform/windows.rs
-index ade1629..54ad070 100644
+index ade1629..5de2241 100644
 --- a/src/platform/windows.rs
 +++ b/src/platform/windows.rs
 @@ -695,6 +695,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
@@ -2323,7 +2340,45 @@ index ade1629..54ad070 100644
                          match launch_server(session_id, !close_sent).await {
                              Ok(ptr) => {
                                  h_process = ptr;
-@@ -3465,8 +3507,6 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
+@@ -797,12 +839,21 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
+         }
+     }
+ 
++    // Restore any active privacy curtain or super-screen topology before exiting service.
++    crate::remoto_privacy::deactivate_privacy_curtain();
++    crate::remoto_superscreen::restore_from_disk_snapshot();
++
+     if !h_process.is_null() {
+         send_close_async("").await.ok();
+-        unsafe { CloseHandle(h_process) };
++        send_close_async("_cm").await.ok();
++        // Wait briefly for --server to exit cleanly, then force-terminate it as SYSTEM
++        // so it can NEVER linger as an orphaned SYSTEM process after service stop.
++        crate::remoto_lifecycle::wait_and_terminate_handle(h_process as *mut std::ffi::c_void, 350);
+     }
++    // Also terminate any remaining SYSTEM privacy brokers while we still hold SYSTEM privileges.
++    crate::remoto_lifecycle::terminate_system_brokers();
+ 
+-    status_handle.set_service_status(ServiceStatus {
++    let _ = status_handle.set_service_status(ServiceStatus {
+         service_type: SERVICE_TYPE,
+         current_state: ServiceState::Stopped,
+         controls_accepted: ServiceControlAccept::empty(),
+@@ -810,9 +861,11 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
+         checkpoint: 0,
+         wait_hint: Duration::default(),
+         process_id: None,
+-    })?;
++    });
+ 
+-    Ok(())
++    // Exit service process immediately after reporting SERVICE_STOPPED so tokio/DLL teardown
++    // can never hang the service in Stopping state.
++    crate::remoto_lifecycle::terminate_self_now(0);
+ }
+ 
+ async fn launch_server(session_id: DWORD, close_first: bool) -> ResultType<HANDLE> {
+@@ -3465,8 +3518,6 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
          "
  chcp 65001
  taskkill /F /IM {app_name}.exe{filter}
@@ -2332,7 +2387,7 @@ index ade1629..54ad070 100644
  {import_config}
  {create_service}
      ",
-@@ -4153,7 +4193,7 @@ fn run_after_run_cmds(silent: bool) {
+@@ -4153,7 +4204,7 @@ fn run_after_run_cmds(silent: bool) {
      if !silent {
          log::debug!("Spawn new window");
          allow_err!(std::process::Command::new("cmd")

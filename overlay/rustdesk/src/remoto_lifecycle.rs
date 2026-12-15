@@ -256,6 +256,83 @@ mod win {
         }
     }
 
+    /// Waits up to `grace_ms` for a process handle to exit, force-terminates it if still alive,
+    /// and closes the handle. Used by `--service` (as SYSTEM) to guarantee `--server` never lingers.
+    pub fn wait_and_terminate_handle(handle: *mut std::ffi::c_void, grace_ms: u32) {
+        if handle.is_null() {
+            return;
+        }
+        const WAIT_OBJECT_0: u32 = 0;
+        unsafe {
+            if WaitForSingleObject(handle, grace_ms) != WAIT_OBJECT_0 {
+                let _ = TerminateProcess(handle, 0);
+                let _ = WaitForSingleObject(handle, 500);
+            }
+            CloseHandle(handle);
+        }
+    }
+
+    /// Terminates any lingering SYSTEM-level privacy broker processes (called by `--service`
+    /// while it still holds SYSTEM privileges during shutdown).
+    pub fn wait_and_terminate_handle(handle: *mut std::ffi::c_void, grace_ms: u32) {
+    #[cfg(windows)]
+    {
+        win::wait_and_terminate_handle(handle, grace_ms);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, grace_ms);
+    }
+}
+
+pub fn terminate_system_brokers() {
+        let my_pid = unsafe { GetCurrentProcessId() };
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap as isize == -1 {
+                return;
+            }
+            let mut entry = ProcessEntry32W {
+                dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+                cnt_usage: 0,
+                th32_process_id: 0,
+                th32_default_heap_id: 0,
+                th32_module_id: 0,
+                cnt_threads: 0,
+                th32_parent_process_id: 0,
+                pc_pri_class_base: 0,
+                dw_flags: 0,
+                sz_exe_file: [0u16; 260],
+            };
+            let mut handles = Vec::new();
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let pid = entry.th32_process_id;
+                    if pid != 0 && pid != my_pid {
+                        let exe_name = utf16_z_to_string(&entry.sz_exe_file).to_ascii_lowercase();
+                        if exe_name == "runtimebroker_remoto.exe"
+                            || exe_name == "runtimebroker_rustdesk.exe"
+                        {
+                            let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+                            if !h.is_null() {
+                                let _ = TerminateProcess(h, 0);
+                                handles.push(h);
+                            }
+                        }
+                    }
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            for h in handles {
+                let _ = WaitForSingleObject(h, 300);
+                CloseHandle(h);
+            }
+        }
+    }
+
     /// Terminates all sibling RemotoControl processes (main UI, tray, server, cm, multi_window,
     /// RuntimeBroker_remoto.exe), excluding self (and any active `updater_agent.exe`).
     pub fn terminate_sibling_processes() {
@@ -322,7 +399,25 @@ mod win {
 
     /// Immediate OS-level self-termination bypassing `ExitProcess` / `LdrShutdownProcess`,
     /// which otherwise deadlocks on the Windows PEB loader lock inside Flutter/ANGLE/D3D11 DLLs.
-    pub fn terminate_self_now(exit_code: u32) -> ! {
+    pub fn wait_and_terminate_handle(handle: *mut std::ffi::c_void, grace_ms: u32) {
+    #[cfg(windows)]
+    {
+        win::wait_and_terminate_handle(handle, grace_ms);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, grace_ms);
+    }
+}
+
+pub fn terminate_system_brokers() {
+    #[cfg(windows)]
+    {
+        win::terminate_system_brokers();
+    }
+}
+
+pub fn terminate_self_now(exit_code: u32) -> ! {
         log::logger().flush();
         unsafe {
             let _ = TerminateProcess(GetCurrentProcess(), exit_code);
@@ -356,10 +451,12 @@ mod win {
             });
         }
 
-        // 3. Synchronously wait for the Windows service to reach SERVICE_STOPPED.
-        let _ = stop_service_sync(Duration::from_secs(4));
+        // 3. Synchronously wait for the Windows service (and its SYSTEM --server child) to stop.
+        let _ = stop_service_sync(Duration::from_secs(5));
 
-        // 4. Clean up all sibling processes (main UI, tray, server, cm, multi_window, broker).
+        // 4. Clean up all sibling processes twice (catches any racing --tray/--cm respawn).
+        terminate_sibling_processes();
+        std::thread::sleep(Duration::from_millis(120));
         terminate_sibling_processes();
 
         // 5. Terminate self directly at kernel level (zero loader-lock deadlock, zero residue).
@@ -397,6 +494,24 @@ pub fn ensure_service_running_if_enabled() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+pub fn wait_and_terminate_handle(handle: *mut std::ffi::c_void, grace_ms: u32) {
+    #[cfg(windows)]
+    {
+        win::wait_and_terminate_handle(handle, grace_ms);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, grace_ms);
+    }
+}
+
+pub fn terminate_system_brokers() {
+    #[cfg(windows)]
+    {
+        win::terminate_system_brokers();
     }
 }
 

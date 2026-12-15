@@ -400,7 +400,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Text('记住我的选择，下次不再提示',
+                      Text(rt('记住我的选择，下次不再提示', 'Remember my choice'),
                           style: TextStyle(fontSize: 12.5, color: subColor)),
                     ],
                   ),
@@ -416,7 +416,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8)),
                       ),
-                      child: Text('取消', style: TextStyle(color: titleColor)),
+                      child: Text(rt('取消', 'Cancel'), style: TextStyle(color: titleColor)),
                     ),
                     const SizedBox(width: 10),
                     ElevatedButton(
@@ -428,7 +428,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8)),
                       ),
-                      child: const Text('确定'),
+                      child: Text(rt('确定', 'Confirm')),
                     ),
                   ],
                 ),
@@ -619,7 +619,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(isEdit ? '编辑信任设备' : '添加信任设备'),
+        title: Text(isEdit
+            ? rt('编辑信任设备', 'Edit Trusted Device')
+            : rt('添加信任设备', 'Add Trusted Device')),
         content: SizedBox(
           width: 360,
           child: Column(
@@ -629,38 +631,42 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 controller: idCtrl,
                 enabled: !isEdit,
                 autofocus: initialId.isEmpty,
-                decoration: const InputDecoration(
-                  labelText: '设备 ID',
-                  hintText: '例如 388038289',
+                decoration: InputDecoration(
+                  labelText: rt('设备 ID', 'Device ID'),
+                  hintText: rt('例如 388038289', 'e.g. 388038289'),
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: aliasCtrl,
                 autofocus: initialId.isNotEmpty,
-                decoration: const InputDecoration(
-                  labelText: '设备备注名称',
-                  hintText: '例如 家里台式机 / 办公室电脑',
+                decoration: InputDecoration(
+                  labelText: rt('设备备注名称', 'Device Alias'),
+                  hintText: rt('例如 家里台式机 / 办公室电脑', 'e.g. Home PC / Office Desktop'),
                 ),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: pwdCtrl,
                 obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: '访问密码（填写对方固定密码即可随时免密直连）',
-                  hintText: '留空则连接时手动输入密码',
+                decoration: InputDecoration(
+                  labelText: rt('访问密码（填写对方固定密码即可随时免密直连）',
+                      'Access Password (permanent password for 1-click connect)'),
+                  hintText: rt('留空则连接时手动输入密码', 'Leave empty to enter password on connect'),
                 ),
               ),
             ],
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(rt('取消', 'Cancel'))),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
-            child: Text(isEdit ? '保存' : '信任并添加',
+            child: Text(
+                isEdit ? rt('保存', 'Save') : rt('信任并添加', 'Trust & Add'),
                 style: const TextStyle(color: Colors.white)),
           ),
         ],
@@ -670,7 +676,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     if (ok == true) {
       final cleanId = idCtrl.text.replaceAll(' ', '').trim();
       if (cleanId.isEmpty) {
-        _toast('请输入有效的设备 ID');
+        _toast(rt('请输入有效的设备 ID', 'Please enter a valid Device ID'));
         return;
       }
       final newEntry = _TrustedDevice(
@@ -704,7 +710,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     if (_shell.selectedPeerId.value == id) {
       _shell.section.value = _NavSection.allDevices;
     }
-    _toast('已取消信任并从「我的设备」移除');
+    _toast(rt('已取消信任并从「我的设备」移除', 'Device untrusted and removed'));
   }
 
   Future<void> _removeRecentPeer(String id) async {
@@ -718,7 +724,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
       await bind.mainRemovePeer(id: id);
     }
     bind.mainLoadRecentPeers();
-    _toast('已清除最近连接记录');
+    _toast(rt('已清除最近连接记录', 'Recent connection history cleared'));
   }
 
   Future<void> _showMoreToolsModal(_TrustedDevice device) async {
@@ -794,7 +800,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '更多工具',
+                  rt('更多工具', 'More Tools'),
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
@@ -802,13 +808,13 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   ),
                 ),
                 const SizedBox(height: 18),
-                toolRow(Icons.drive_file_move_outlined, '文件传输',
+                toolRow(Icons.drive_file_move_outlined, rt('文件传输', 'File Transfer'),
                     () => _connectTrusted(device, isFileTransfer: true)),
-                toolRow(Icons.terminal_rounded, '终端',
+                toolRow(Icons.terminal_rounded, rt('终端', 'Terminal'),
                     () => _connectTrusted(device, isTerminal: true)),
                 toolRow(
                   Icons.edit_outlined,
-                  '编辑备注与免密凭证',
+                  rt('编辑备注与免密凭证', 'Edit Alias & Credentials'),
                   () => _showTrustDeviceDialog(
                     initialId: device.id,
                     initialAlias: device.alias,
@@ -818,7 +824,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 ),
                 toolRow(
                   Icons.link_off_rounded,
-                  '取消信任并移除',
+                  rt('取消信任并移除', 'Untrust & Remove'),
                   () => _removeTrustedDevice(device.id),
                   destructive: true,
                 ),
@@ -836,7 +842,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                       ),
                       child: Text(
-                        '关闭',
+                        rt('关闭', 'Close'),
                         style: TextStyle(
                           color: isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129),
                         ),
@@ -949,7 +955,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               return const SizedBox.shrink();
             }
             return Tooltip(
-              message: '发现新版本 ${updater.latestRelease.value!.version}，点击更新',
+              message: rt(
+                '发现新版本 ${updater.latestRelease.value!.version}，点击更新',
+                'New version ${updater.latestRelease.value!.version} available, click to update',
+              ),
               child: InkWell(
                 onTap: () => showRemotoUpdateDialog(context, updater.latestRelease.value!),
                 borderRadius: BorderRadius.circular(16),
@@ -970,7 +979,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
             );
           }),
           Tooltip(
-            message: isDark ? '切换浅色模式' : '切换深色模式',
+            message: isDark
+                ? rt('切换浅色模式', 'Switch to Light Mode')
+                : rt('切换深色模式', 'Switch to Dark Mode'),
             child: IconButton(
               icon: Icon(
                 isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
@@ -984,7 +995,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
             ),
           ),
           PopupMenuButton<String>(
-            tooltip: '菜单',
+            tooltip: rt('菜单', 'Menu'),
             offset: const Offset(0, 38),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
@@ -1001,7 +1012,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 } else {
                   _toast(updater.statusText.value.isNotEmpty
                       ? updater.statusText.value
-                      : '当前已是最新版本 ($kRemotoAppVersion)');
+                      : rt('当前已是最新版本 ($kRemotoAppVersion)',
+                          'Already up to date ($kRemotoAppVersion)'));
                 }
               } else if (value == 'network') {
                 _shell.openSettings(3);
@@ -1138,9 +1150,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  '无法连接至服务器',
-                  style: TextStyle(
+                Text(
+                  rt('无法连接至服务器', 'Cannot Connect to Server'),
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -1149,8 +1161,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 const SizedBox(height: 4),
                 Text(
                   status == SvcStatus.connecting
-                      ? '正在重新建立纯 UDP 连接...'
-                      : '请检查网络配置或服务器设置',
+                      ? rt('正在重新建立纯 UDP 连接...', 'Reconnecting Pure-UDP tunnel...')
+                      : rt('请检查网络配置或服务器设置', 'Check network or server settings'),
                   style: TextStyle(
                     color: Colors.white.withOpacity(0.92),
                     fontSize: 11.5,
@@ -1162,7 +1174,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   child: OutlinedButton(
                     onPressed: () {
                       gFFI.serverModel.startService();
-                      _toast('正在重新连接服务器...');
+                      _toast(rt('正在重新连接服务器...', 'Reconnecting to server...'));
                     },
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
@@ -1170,7 +1182,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                     ),
-                    child: const Text('重新连接', style: TextStyle(fontSize: 12)),
+                    child: Text(rt('重新连接', 'Reconnect'),
+                        style: const TextStyle(fontSize: 12)),
                   ),
                 ),
               ],
@@ -1184,7 +1197,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               // Group 1: 我的设备 (Trusted Devices)
               _SidebarGroupHeader(
                 icon: Icons.devices_rounded,
-                title: '我的设备',
+                title: rt('我的设备', 'My Devices'),
                 expanded: _myDevicesExpanded,
                 color: headerTextColor,
                 onTap: () => setState(() => _myDevicesExpanded = !_myDevicesExpanded),
@@ -1240,7 +1253,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         child: Icon(Icons.grid_view_rounded,
                             size: 20, color: Color(0xFF2B73FF)),
                       ),
-                      label: '全部设备',
+                      label: rt('全部设备', 'All Devices'),
                       onTap: () => _shell.section.value = _NavSection.allDevices,
                     )),
               ],
@@ -1248,7 +1261,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               // Group 2: 远程协助 (收藏设备已取消)
               _SidebarGroupHeader(
                 icon: Icons.hub_outlined,
-                title: '远程协助',
+                title: rt('远程协助', 'Remote Assist'),
                 expanded: _assistExpanded,
                 color: headerTextColor,
                 onTap: () => setState(() => _assistExpanded = !_assistExpanded),
@@ -1262,7 +1275,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         child: Icon(Icons.connect_without_contact_rounded,
                             size: 20, color: Color(0xFF2B73FF)),
                       ),
-                      label: '开始协助',
+                      label: rt('开始协助', 'Start Assist'),
                       onTap: () => _shell.section.value = _NavSection.assist,
                     )),
               ],
@@ -1288,7 +1301,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF333B48)),
                   ),
                 ),
-                label: '设置',
+                label: rt('设置', 'Settings'),
                 onTap: () => _shell.openSettings(0),
               )),
         ),
@@ -1332,7 +1345,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      online ? '在线' : '离线',
+                      online ? rt('在线', 'Online') : rt('离线', 'Offline'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
@@ -1368,9 +1381,11 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   }
                   if (v == 'remove') _removeTrustedDevice(device.id);
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'edit', child: Text('编辑备注与免密凭证')),
-                  PopupMenuItem(value: 'remove', child: Text('取消信任并移除')),
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                      value: 'edit', child: Text(rt('编辑备注与免密凭证', 'Edit Alias & Credentials'))),
+                  PopupMenuItem(
+                      value: 'remove', child: Text(rt('取消信任并移除', 'Untrust & Remove'))),
                 ],
               ),
             ],
@@ -1379,7 +1394,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
           Row(
             children: [
               Text(
-                '设备 ID: ${_formatId(device.id)}',
+                rt('设备 ID: ${_formatId(device.id)}', 'Device ID: ${_formatId(device.id)}'),
                 style: TextStyle(
                   fontSize: 12.5,
                   color: isDark ? const Color(0xFF86909C) : const Color(0xFF6B7280),
@@ -1444,20 +1459,20 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                 width: 1,
                               ),
                             ),
-                            child: const Row(
+                            child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
-                                  '进入桌面',
-                                  style: TextStyle(
+                                  rt('进入桌面', 'Enter Desktop'),
+                                  style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 16,
                                     fontWeight: FontWeight.w500,
                                     letterSpacing: 0.5,
                                   ),
                                 ),
-                                SizedBox(width: 8),
-                                Icon(Icons.arrow_forward_rounded,
+                                const SizedBox(width: 8),
+                                const Icon(Icons.arrow_forward_rounded,
                                     color: Colors.white, size: 18),
                               ],
                             ),
@@ -1475,7 +1490,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       Expanded(
                         child: _HeroActionItem(
                           icon: Icons.drive_file_move_outlined,
-                          label: '文件传输',
+                          label: rt('文件传输', 'File Transfer'),
                           isDark: isDark,
                           onTap: () => _connectTrusted(device, isFileTransfer: true),
                         ),
@@ -1484,7 +1499,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       Expanded(
                         child: _HeroActionItem(
                           icon: Icons.terminal_rounded,
-                          label: '终端',
+                          label: rt('终端', 'Terminal'),
                           isDark: isDark,
                           onTap: () => _connectTrusted(device, isTerminal: true),
                         ),
@@ -1493,7 +1508,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       Expanded(
                         child: _HeroActionItem(
                           icon: Icons.vpn_key_outlined,
-                          label: '凭证设置',
+                          label: rt('凭证设置', 'Credentials'),
                           isDark: isDark,
                           onTap: () => _showTrustDeviceDialog(
                             initialId: device.id,
@@ -1507,7 +1522,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       SizedBox(
                         width: 64,
                         child: Tooltip(
-                          message: '更多工具',
+                          message: rt('更多工具', 'More Tools'),
                           child: InkWell(
                             onTap: () => _showMoreToolsModal(device),
                             child: Center(
@@ -1559,7 +1574,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '全部设备',
+                    rt('全部设备', 'All Devices'),
                     style: TextStyle(
                       fontSize: 22,
                       fontWeight: FontWeight.w700,
@@ -1568,7 +1583,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '已信任的设备将永久记录在这里，随时一键进入桌面',
+                    rt('已信任的设备将永久记录在这里，随时一键进入桌面',
+                        'Trusted devices are saved here for 1-click remote access'),
                     style: TextStyle(
                       fontSize: 12.5,
                       color: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
@@ -1583,10 +1599,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   controller: _allSearchCtrl,
                   onChanged: (_) => setState(() {}),
                   style: const TextStyle(fontSize: 13),
-                  decoration: const InputDecoration(
-                    hintText: '搜索设备名称或 ID',
-                    prefixIcon: Icon(Icons.search_rounded, size: 18),
-                    contentPadding: EdgeInsets.symmetric(vertical: 0, horizontal: 10),
+                  decoration: InputDecoration(
+                    hintText: rt('搜索设备名称或 ID', 'Search alias or ID'),
+                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 10),
                   ),
                 ),
               );
@@ -1595,7 +1611,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 child: ElevatedButton.icon(
                   onPressed: () => _showTrustDeviceDialog(),
                   icon: const Icon(Icons.verified_user_outlined, size: 16),
-                  label: const Text('添加信任设备', style: TextStyle(fontSize: 13)),
+                  label: Text(rt('添加信任设备', 'Add Trusted Device'),
+                      style: const TextStyle(fontSize: 13)),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF2B73FF),
                     foregroundColor: Colors.white,
@@ -1636,8 +1653,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
           Expanded(
             child: filtered.isEmpty
                 ? _buildEmptyState(
-                    '暂无已信任设备',
-                    '点击右上角「添加信任设备」，或在「开始协助」最近连接中点击盾牌图标即可永久信任',
+                    rt('暂无已信任设备', 'No Trusted Devices'),
+                    rt('点击右上角「添加信任设备」，或在「开始协助」最近连接中点击盾牌图标即可永久信任',
+                        'Click "Add Trusted Device" above, or tap the shield icon on a recent connection'),
                     isDark,
                   )
                 : GridView.builder(
@@ -1705,7 +1723,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         ),
                       ),
                       Text(
-                        '${_formatId(device.id)} · ${online ? "在线" : "离线"}',
+                        '${_formatId(device.id)} · ${online ? rt("在线", "Online") : rt("离线", "Offline")}',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: online ? const Color(0xFF22C55E) : subColor,
@@ -1729,9 +1747,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       _removeTrustedDevice(device.id);
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'edit', child: Text('编辑备注与密码')),
-                    PopupMenuItem(value: 'remove', child: Text('取消信任')),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                        value: 'edit', child: Text(rt('编辑备注与密码', 'Edit Alias & Password'))),
+                    PopupMenuItem(value: 'remove', child: Text(rt('取消信任', 'Untrust'))),
                   ],
                 ),
               ],
@@ -1752,7 +1771,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(6)),
                       ),
-                      child: const Text('进入桌面', style: TextStyle(fontSize: 12.5)),
+                      child: Text(rt('进入桌面', 'Enter Desktop'),
+                          style: const TextStyle(fontSize: 12.5)),
                     ),
                   ),
                 ),
@@ -1802,7 +1822,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '远程协助',
+                rt('远程协助', 'Remote Assist'),
                 style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
@@ -1825,7 +1845,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       child: Row(
                         children: [
                           Text(
-                            '本设备',
+                            rt('本设备', 'This Device'),
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w600,
@@ -1834,7 +1854,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                           ),
                           const Spacer(),
                           Text(
-                            '允许他人远程协助',
+                            rt('允许他人远程协助', 'Allow Remote Assist'),
                             style: TextStyle(fontSize: 13, color: subColor),
                           ),
                           const SizedBox(width: 10),
@@ -1866,7 +1886,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                           final idSection = Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('本设备ID',
+                              Text(rt('本设备ID', 'Device ID'),
                                   style: TextStyle(fontSize: 12.5, color: subColor)),
                               const SizedBox(height: 10),
                               InkWell(
@@ -1874,7 +1894,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                   final clean = rawId.replaceAll(' ', '');
                                   if (clean.isNotEmpty) {
                                     Clipboard.setData(ClipboardData(text: clean));
-                                    _toast('已复制设备 ID');
+                                    _toast(rt('已复制设备 ID', 'Device ID copied'));
                                   }
                                 },
                                 borderRadius: BorderRadius.circular(6),
@@ -1905,7 +1925,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                 spacing: 4,
                                 runSpacing: 6,
                                 children: [
-                                  Text('验证方式：',
+                                  Text(rt('验证方式：', 'Auth Mode: '),
                                       style: TextStyle(fontSize: 12.5, color: subColor)),
                                   _buildVerificationDropdown(
                                     method: method,
@@ -1914,7 +1934,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                     onSelected: (v) async {
                                       await serverModel.setVerificationMethod(v);
                                       if (v != kUseTemporaryPassword && mounted) {
-                                        _toast('已切换为${_verificationLabel(v)}');
+                                        _toast(rt('已切换为${_verificationLabel(v)}',
+                                            'Switched to ${_verificationLabel(v)}'));
                                       }
                                     },
                                   ),
@@ -1932,7 +1953,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                       !_allowRemoteAssist
                                           ? '--------'
                                           : (isPermanentOnly
-                                              ? '已启用永久密码'
+                                              ? rt('已启用永久密码', 'Permanent Password Active')
                                               : (_showPassword
                                                   ? (rawPwd.isEmpty ? '--------' : rawPwd)
                                                   : '••••••••')),
@@ -1949,7 +1970,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                   ),
                                   if (!isPermanentOnly)
                                     IconButton(
-                                      tooltip: _showPassword ? '隐藏验证码' : '显示验证码',
+                                      tooltip: _showPassword
+                                          ? rt('隐藏验证码', 'Hide Password')
+                                          : rt('显示验证码', 'Show Password'),
                                       constraints: const BoxConstraints(
                                           minWidth: 32, minHeight: 32),
                                       padding: EdgeInsets.zero,
@@ -1966,7 +1989,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                     ),
                                   if (!isPermanentOnly)
                                     IconButton(
-                                      tooltip: '刷新临时验证码',
+                                      tooltip: rt('刷新临时验证码', 'Refresh One-Time Password'),
                                       constraints: const BoxConstraints(
                                           minWidth: 32, minHeight: 32),
                                       padding: EdgeInsets.zero,
@@ -1975,11 +1998,11 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                       splashRadius: 16,
                                       onPressed: () {
                                         bind.mainUpdateTemporaryPassword();
-                                        _toast('已刷新临时验证码');
+                                        _toast(rt('已刷新临时验证码', 'One-time password refreshed'));
                                       },
                                     ),
                                   IconButton(
-                                    tooltip: '设置永久/自定义密码',
+                                    tooltip: rt('设置永久/自定义密码', 'Set Permanent Password'),
                                     constraints: const BoxConstraints(
                                         minWidth: 32, minHeight: 32),
                                     padding: EdgeInsets.zero,
@@ -1996,10 +2019,16 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                         final cleanId = rawId.replaceAll(' ', '');
                                         if (cleanId.isEmpty) return;
                                         final text = isPermanentOnly
-                                            ? 'RemotoControl 设备ID: $cleanId（请使用自定义永久密码连接）'
-                                            : 'RemotoControl 设备ID: $cleanId\n临时验证码: $rawPwd';
+                                            ? rt(
+                                                'RemotoControl 设备ID: $cleanId（请使用自定义永久密码连接）',
+                                                'RemotoControl Device ID: $cleanId (use permanent password)',
+                                              )
+                                            : rt(
+                                                'RemotoControl 设备ID: $cleanId\n临时验证码: $rawPwd',
+                                                'RemotoControl Device ID: $cleanId\nOne-Time Password: $rawPwd',
+                                              );
                                         Clipboard.setData(ClipboardData(text: text));
-                                        _toast('已复制设备 ID 和验证码');
+                                        _toast(rt('已复制设备 ID 和验证码', 'ID & password copied'));
                                       },
                                       style: OutlinedButton.styleFrom(
                                         foregroundColor: titleColor,
@@ -2009,8 +2038,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                         padding:
                                             const EdgeInsets.symmetric(horizontal: 14),
                                       ),
-                                      child: const Text('复制并分享',
-                                          style: TextStyle(fontSize: 13)),
+                                      child: Text(rt('复制并分享', 'Copy & Share'),
+                                          style: const TextStyle(fontSize: 13)),
                                     ),
                                   ),
                                 ],
@@ -2022,14 +2051,14 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                 children: [
                                   Text(
                                     isPermanentOnly
-                                        ? '使用固定密码随时连接'
-                                        : '每次远控结束刷新',
+                                        ? rt('使用固定密码随时连接', 'Connect anytime with permanent password')
+                                        : rt('每次远控结束刷新', 'Refreshes after each session'),
                                     style: TextStyle(fontSize: 11.5, color: subColor),
                                   ),
                                   InkWell(
                                     onTap: _showSetPermanentPasswordDialog,
-                                    child: const Text(
-                                      '设置永久密码',
+                                    child: Text(
+                                      rt('设置永久密码', 'Set Permanent Password'),
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         color: Color(0xFF2B73FF),
@@ -2083,7 +2112,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '远控伙伴设备',
+                      rt('远控伙伴设备', 'Control Remote Device'),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
@@ -2092,13 +2121,15 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '通过其他设备的【设备ID】及【设备验证码】启动远程控制',
+                      rt('通过其他设备的【设备ID】及【设备验证码】启动远程控制',
+                          'Enter partner Device ID and password to start a remote session'),
                       style: TextStyle(fontSize: 12.5, color: subColor),
                     ),
                     const SizedBox(height: 18),
                     Divider(height: 1, color: dividerColor),
                     const SizedBox(height: 18),
-                    Text('伙伴的设备ID', style: TextStyle(fontSize: 13, color: subColor)),
+                    Text(rt('伙伴的设备ID', 'Partner Device ID'),
+                        style: TextStyle(fontSize: 13, color: subColor)),
                     const SizedBox(height: 10),
                     Row(
                       children: [
@@ -2114,7 +2145,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                             },
                             style: const TextStyle(fontSize: 14),
                             decoration: InputDecoration(
-                              hintText: '请输入设备ID',
+                              hintText: rt('请输入设备ID', 'Enter Device ID'),
                               contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 12, vertical: 0),
                               border: OutlineInputBorder(
@@ -2146,9 +2177,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                               shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(8)),
                             ),
-                            child: const Text('连接',
-                                style:
-                                    TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                            child: Text(rt('连接', 'Connect'),
+                                style: const TextStyle(
+                                    fontSize: 14, fontWeight: FontWeight.w500)),
                           ),
                         ),
                       ],
@@ -2159,7 +2190,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                     Row(
                       children: [
                         Text(
-                          '最近连接',
+                          rt('最近连接', 'Recent Connections'),
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w500,
@@ -2180,7 +2211,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                   Icon(Icons.delete_outline_rounded,
                                       size: 15, color: subColor),
                                   const SizedBox(width: 4),
-                                  Text('清除记录',
+                                  Text(rt('清除记录', 'Clear History'),
                                       style: TextStyle(fontSize: 12.5, color: subColor)),
                                 ],
                               ),
@@ -2192,7 +2223,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                     if (_recentPeers.peers.isEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 14),
-                        child: Text('暂无最近连接记录',
+                        child: Text(rt('暂无最近连接记录', 'No recent connections'),
                             style: TextStyle(fontSize: 12.5, color: subColor)),
                       )
                     else
@@ -2213,7 +2244,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                             child: Row(
                               children: [
                                 Tooltip(
-                                  message: trusted ? '已信任设备' : '信任并永久添加到「我的设备」',
+                                  message: trusted
+                                      ? rt('已信任设备', 'Trusted Device')
+                                      : rt('信任并永久添加到「我的设备」',
+                                          'Trust & save to My Devices'),
                                   child: InkWell(
                                     onTap: () {
                                       if (trusted) {
@@ -2285,7 +2319,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     final bg = isDark ? const Color(0xFF232834) : const Color(0xFFF3F5F8);
     final fg = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
     return PopupMenuButton<String>(
-      tooltip: '切换验证方式',
+      tooltip: rt('切换验证方式', 'Switch Auth Mode'),
       offset: const Offset(0, 32),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(10),
@@ -2294,9 +2328,12 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
       color: isDark ? const Color(0xFF1E222B) : Colors.white,
       onSelected: onSelected,
       itemBuilder: (_) => [
-        _verificationMenuItem(kUseTemporaryPassword, '仅使用临时验证码', method),
-        _verificationMenuItem(kUsePermanentPassword, '仅使用自定义验证码', method),
-        _verificationMenuItem(kUseBothPasswords, '同时使用两种验证码', method),
+        _verificationMenuItem(
+            kUseTemporaryPassword, rt('仅使用临时验证码', 'One-Time Password Only'), method),
+        _verificationMenuItem(
+            kUsePermanentPassword, rt('仅使用自定义验证码', 'Permanent Password Only'), method),
+        _verificationMenuItem(
+            kUseBothPasswords, rt('同时使用两种验证码', 'Use Both Passwords'), method),
       ],
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -2393,7 +2430,13 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   /// Page D: Settings (Screenshot 7 aligned)
   Widget _buildSettingsPage(
       BuildContext context, bool isDark, Color dividerColor) {
-    const tabs = ['常规', '安全', '显示与画质', '网络', '关于'];
+    final tabs = [
+      rt('常规', 'General'),
+      rt('安全', 'Security'),
+      rt('显示与画质', 'Display'),
+      rt('网络', 'Network'),
+      rt('关于', 'About'),
+    ];
     final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
     final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
 
@@ -2405,7 +2448,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '设置',
+              rt('设置', 'Settings'),
               style: TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.w700,
@@ -2491,15 +2534,15 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.close_fullscreen_rounded,
-        title: '关闭主窗口时',
-        subtitle: '选择点击右上角关闭按钮时的默认行为',
+        title: rt('关闭主窗口时', 'When Closing Window'),
+        subtitle: rt('选择点击右上角关闭按钮时的默认行为', 'Default action when clicking the close button'),
         trailing: _SegmentedPills<String>(
           isDark: isDark,
           value: closeAction,
-          items: const {
-            '': '每次询问',
-            'tray': '最小化托盘',
-            'exit': '直接退出',
+          items: {
+            '': rt('每次询问', 'Ask'),
+            'tray': rt('最小化托盘', 'Minimize'),
+            'exit': rt('直接退出', 'Quit'),
           },
           onChanged: (v) async {
             await bind.mainSetLocalOption(key: _kCloseActionKey, value: v);
@@ -2511,15 +2554,15 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.palette_outlined,
-        title: '外观主题',
-        subtitle: '默认浅色风格，也可切换深色或跟随系统',
+        title: rt('外观主题', 'Appearance'),
+        subtitle: rt('默认浅色风格，也可切换深色或跟随系统', 'Light by default, or switch to Dark / System'),
         trailing: _SegmentedPills<ThemeMode>(
           isDark: isDark,
           value: themePref,
-          items: const {
-            ThemeMode.light: '浅色',
-            ThemeMode.dark: '深色',
-            ThemeMode.system: '跟随系统',
+          items: {
+            ThemeMode.light: rt('浅色', 'Light'),
+            ThemeMode.dark: rt('深色', 'Dark'),
+            ThemeMode.system: rt('跟随系统', 'System'),
           },
           onChanged: (m) async {
             await MyTheme.changeDarkMode(m);
@@ -2531,8 +2574,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.translate_rounded,
-        title: '界面语言',
-        subtitle: '仅保留简体中文与 English',
+        title: rt('界面语言', 'Language'),
+        subtitle: rt('仅保留简体中文与 English', 'Simplified Chinese & English'),
         trailing: _SegmentedPills<String>(
           isDark: isDark,
           value: langKey,
@@ -2549,8 +2592,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.system_update_alt_rounded,
-        title: '启动时自动检查更新',
-        subtitle: '检测到新版本时弹窗提示，支持一键静默覆盖重启',
+        title: rt('启动时自动检查更新', 'Auto-Check Updates'),
+        subtitle: rt('检测到新版本时弹窗提示，支持一键静默覆盖重启',
+            'Notify on startup and support 1-click silent hot-update'),
         trailing: Switch(
           value: autoUpdate,
           activeColor: Colors.white,
@@ -2566,8 +2610,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.memory_rounded,
-        title: '硬件编解码加速',
-        subtitle: '开启 GPU 硬件编解码以降低延迟并稳定 60/120 FPS',
+        title: rt('硬件编解码加速', 'Hardware Codec'),
+        subtitle: rt('开启 GPU 硬件编解码以降低延迟并稳定 60/120 FPS',
+            'Use GPU hardware encoding/decoding for low latency 60/120 FPS'),
         trailing: Switch(
           value: hwcodec,
           activeColor: Colors.white,
@@ -2601,8 +2646,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               isDark: isDark,
               dividerColor: dividerColor,
               icon: Icons.hub_outlined,
-              title: '允许他人远程协助',
-              subtitle: '关闭后将暂停接收所有外部远程控制请求',
+              title: rt('允许他人远程协助', 'Allow Remote Assist'),
+              subtitle: rt('关闭后将暂停接收所有外部远程控制请求',
+                  'Disable to block all incoming remote control requests'),
               trailing: Switch(
                 value: _allowRemoteAssist,
                 activeColor: Colors.white,
@@ -2623,8 +2669,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               isDark: isDark,
               dividerColor: dividerColor,
               icon: Icons.verified_user_outlined,
-              title: '远程协助验证方式',
-              subtitle: '通过本机【设备 ID】和【验证码】连接时的密码策略',
+              title: rt('远程协助验证方式', 'Authentication Mode'),
+              subtitle: rt('通过本机【设备 ID】和【验证码】连接时的密码策略',
+                  'Password policy for incoming remote connections'),
               trailing: _buildVerificationDropdown(
                 method: method,
                 isDark: isDark,
@@ -2639,23 +2686,26 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               isDark: isDark,
               dividerColor: dividerColor,
               icon: Icons.lock_outline_rounded,
-              title: '自定义永久验证码（固定密码）',
-              subtitle: '设置后配合「信任设备」可随时一键免密无人值守连接本机',
+              title: rt('自定义永久验证码（固定密码）', 'Permanent Password'),
+              subtitle: rt('设置后配合「信任设备」可随时一键免密无人值守连接本机',
+                  'Enable unattended 1-click access for trusted devices'),
               trailing: OutlinedButton(
                 onPressed: _showSetPermanentPasswordDialog,
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: dividerColor),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                 ),
-                child: const Text('设置永久密码', style: TextStyle(fontSize: 13)),
+                child: Text(rt('设置永久密码', 'Set Password'),
+                    style: const TextStyle(fontSize: 13)),
               ),
             ),
             _SettingsCard(
               isDark: isDark,
               dividerColor: dividerColor,
               icon: Icons.drive_file_move_outlined,
-              title: '被远程协助时允许文件互传',
-              subtitle: '开启后，可通过文件传输与主控端双向传输文件',
+              title: rt('被远程协助时允许文件互传', 'Allow File Transfer'),
+              subtitle: rt('开启后，可通过文件传输与主控端双向传输文件',
+                  'Allow bidirectional file transfer during remote sessions'),
               trailing: Switch(
                 value: allowFileTransfer,
                 activeColor: Colors.white,
@@ -2730,7 +2780,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('设置永久密码（自定义验证码）'),
+        title: Text(rt('设置永久密码（自定义验证码）', 'Set Permanent Password')),
         content: SizedBox(
           width: 340,
           child: Column(
@@ -2740,23 +2790,27 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 controller: pwdCtrl,
                 obscureText: true,
                 autofocus: true,
-                decoration: const InputDecoration(labelText: '新密码（至少 6 位）'),
+                decoration: InputDecoration(
+                    labelText: rt('新密码（至少 6 位）', 'New Password (min 6 chars)')),
               ),
               const SizedBox(height: 12),
               TextField(
                 controller: confirmCtrl,
                 obscureText: true,
-                decoration: const InputDecoration(labelText: '确认新密码'),
+                decoration: InputDecoration(
+                    labelText: rt('确认新密码', 'Confirm New Password')),
               ),
             ],
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(rt('取消', 'Cancel'))),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF2B73FF)),
-            child: const Text('保存', style: TextStyle(color: Colors.white)),
+            child: Text(rt('保存', 'Save'), style: const TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -2764,11 +2818,11 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     if (ok == true) {
       final p1 = pwdCtrl.text;
       if (p1.length < 6) {
-        _toast('密码长度不能少于 6 位');
+        _toast(rt('密码长度不能少于 6 位', 'Password must be at least 6 characters'));
         return;
       }
       if (p1 != confirmCtrl.text) {
-        _toast('两次输入的密码不一致');
+        _toast(rt('两次输入的密码不一致', 'Passwords do not match'));
         return;
       }
       final res = await bind.mainSetPermanentPasswordWithResult(password: p1);
@@ -2815,8 +2869,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.speed_rounded,
-        title: '目标帧率 (FPS)',
-        subtitle: '默认 60 FPS 起步，弱网优先降码率保帧率，高刷屏可选 120 FPS',
+        title: rt('目标帧率 (FPS)', 'Target Frame Rate (FPS)'),
+        subtitle: rt('默认 60 FPS 起步，弱网优先降码率保帧率，高刷屏可选 120 FPS',
+            '60 FPS default, lowers bitrate before FPS on weak networks, 120 FPS supported'),
         trailing: _SegmentedPills<int>(
           isDark: isDark,
           value: fpsTier,
@@ -2824,7 +2879,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
           onChanged: (v) async {
             await bind.mainSetOption(key: 'custom-fps', value: '$v');
             if (mounted) setState(() {});
-            _toast('目标帧率已设为 $v FPS');
+            _toast(rt('目标帧率已设为 $v FPS', 'Target FPS set to $v FPS'));
           },
         ),
       ),
@@ -2832,18 +2887,18 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         isDark: isDark,
         dividerColor: dividerColor,
         icon: Icons.hd_outlined,
-        title: '默认画面质量',
-        subtitle: '控制远程桌面初始码率档位',
+        title: rt('默认画面质量', 'Default Image Quality'),
+        subtitle: rt('控制远程桌面初始码率档位', 'Initial bitrate preset for remote sessions'),
         trailing: _SegmentedPills<String>(
           isDark: isDark,
           value: (quality == kRemoteImageQualityBest ||
                   quality == kRemoteImageQualityLow)
               ? quality
               : kRemoteImageQualityBalanced,
-          items: const {
-            kRemoteImageQualityLow: '流畅优先',
-            kRemoteImageQualityBalanced: '均衡',
-            kRemoteImageQualityBest: '画质优先',
+          items: {
+            kRemoteImageQualityLow: rt('流畅优先', 'Fast'),
+            kRemoteImageQualityBalanced: rt('均衡', 'Balanced'),
+            kRemoteImageQualityBest: rt('画质优先', 'Best'),
           },
           onChanged: (v) async {
             await bind.mainSetUserDefaultOption(
@@ -3082,11 +3137,11 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   String _verificationLabel(String method) {
     switch (method) {
       case kUsePermanentPassword:
-        return '仅使用自定义验证码';
+        return rt('仅使用自定义验证码', 'Permanent Password Only');
       case kUseBothPasswords:
-        return '同时使用两种验证码';
+        return rt('同时使用两种验证码', 'Use Both Passwords');
       default:
-        return '仅使用临时验证码';
+        return rt('仅使用临时验证码', 'One-Time Password Only');
     }
   }
 }
