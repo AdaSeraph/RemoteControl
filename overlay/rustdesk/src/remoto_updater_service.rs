@@ -271,7 +271,16 @@ pub fn trigger_signed_update(
 
     let stage = staging_dir();
     std::fs::create_dir_all(&stage).map_err(|e| format!("Failed to create staging dir: {e}"))?;
-    let staged_installer = stage.join("RemotoControl-staged-setup.exe");
+    let safe_ver: String = version
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+        .collect();
+    let staged_installer = stage.join(format!(
+        "RemotoControl-staged-{}-{}.exe",
+        if safe_ver.is_empty() { "update" } else { &safe_ver },
+        std::process::id()
+    ));
     std::fs::copy(&src, &staged_installer)
         .map_err(|e| format!("Failed to copy installer to staging: {e}"))?;
 
@@ -308,12 +317,12 @@ pub fn trigger_signed_update(
         match ipc_res {
             Ok(()) => {
                 log::info!("Update handed off to SYSTEM service (0 UAC); exiting UI cleanly");
-                std::process::exit(0);
+                crate::remoto_lifecycle::terminate_self_now(0);
             }
             Err(e) => {
                 log::warn!("SYSTEM service handoff unavailable ({e}); falling back to native ShellExecuteExW(runas)");
                 win::fallback_shell_execute_runas(&staged_installer, &stage)?;
-                std::process::exit(0);
+                crate::remoto_lifecycle::terminate_self_now(0);
             }
         }
     }

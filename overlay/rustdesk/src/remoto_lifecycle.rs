@@ -1,10 +1,11 @@
-//! RemotoControl process lifecycle, zero-residue shutdown, and 0-UAC service start/stop.
+//! RemotoControl process lifecycle, zero-residue shutdown, system tray guardian, and 0-UAC service start/stop.
 
 #[cfg(windows)]
 mod win {
     use hbb_common::log;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -19,6 +20,11 @@ mod win {
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_TERMINATE: u32 = 0x0001;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
 
     #[repr(C)]
     #[derive(Default)]
@@ -80,16 +86,30 @@ mod win {
         fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut std::ffi::c_void;
         fn Process32FirstW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32W) -> i32;
-        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut std::ffi::c_void;
-        fn QueryFullProcessImageNameW(
-            process: *mut std::ffi::c_void,
-            flags: u32,
-            exe_name: *mut u16,
-            size: *mut u32,
-        ) -> i32;
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
         fn TerminateProcess(process: *mut std::ffi::c_void, exit_code: u32) -> i32;
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+        fn OpenMutexW(
+            desired_access: u32,
+            inherit_handle: i32,
+            name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
         fn GetCurrentProcessId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut std::ffi::c_void;
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd_show: i32) -> i32;
+        fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
@@ -101,9 +121,69 @@ mod win {
         String::from_utf16_lossy(&buf[..len])
     }
 
+    /// Checks via the per-session named mutex `Local\<AppName>_tray` (0.01ms) whether
+    /// the tray companion process is alive, and spawns `--tray` immediately if not.
+    pub fn ensure_tray_running() -> bool {
+        if hbb_common::config::Config::get_option("hide-tray") == "Y" {
+            return false;
+        }
+        let mutex_name = to_wide(&format!("Local\\{}_tray", crate::get_app_name()));
+        unsafe {
+            let h = OpenMutexW(SYNCHRONIZE, 0, mutex_name.as_ptr());
+            if !h.is_null() {
+                CloseHandle(h);
+                return true;
+            }
+            if GetLastError() == ERROR_ACCESS_DENIED {
+                // Already held by an elevated tray instance in this session.
+                return true;
+            }
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        match std::process::Command::new(&exe)
+            .arg("--tray")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            Ok(_) => {
+                log::info!("Spawned RemotoControl --tray companion process");
+                true
+            }
+            Err(e) => {
+                log::warn!("Failed to spawn --tray companion process: {e}");
+                false
+            }
+        }
+    }
+
+    /// Restores the hidden/minimized Flutter main window in-place via Win32 (0.05ms),
+    /// or launches a fresh main UI process if none exists.
+    pub fn restore_or_open_main_window() {
+        let class_w = to_wide("FLUTTER_RUNNER_WIN32_WINDOW");
+        let title_w = to_wide(&crate::get_app_name());
+        unsafe {
+            let hwnd = FindWindowW(class_w.as_ptr(), title_w.as_ptr());
+            if !hwnd.is_null() {
+                let cmd = if IsIconic(hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                };
+                ShowWindow(hwnd, cmd);
+                SetForegroundWindow(hwnd);
+                return;
+            }
+        }
+        let _ = crate::run_me::<&str>(vec![]);
+    }
+
     /// Starts the installed Windows service with 0 UAC (relies on Interactive User DACL
-    /// granted during installation) if it is currently stopped and remote assist is enabled.
+    /// granted during installation) if it is currently stopped and remote assist is enabled,
+    /// AND always ensures the system tray icon process (`--tray`) is running.
     pub fn ensure_service_running_if_enabled() -> bool {
+        let _ = ensure_tray_running();
         if hbb_common::config::Config::get_option("stop-service") == "Y" {
             return false;
         }
@@ -128,7 +208,7 @@ mod win {
                         log::info!("RemotoControl service auto-started (0 UAC)");
                         ok = true;
                     } else {
-                        log::warn!("StartServiceW failed (may need elevation or service not configured)");
+                        log::warn!("StartServiceW failed (err={})", GetLastError());
                     }
                 }
             }
@@ -161,7 +241,9 @@ mod win {
                     let start = Instant::now();
                     while start.elapsed() < timeout {
                         std::thread::sleep(Duration::from_millis(80));
-                        if QueryServiceStatus(svc, &mut st) == 0 || st.current_state == SERVICE_STOPPED {
+                        if QueryServiceStatus(svc, &mut st) == 0
+                            || st.current_state == SERVICE_STOPPED
+                        {
                             stopped = true;
                             break;
                         }
@@ -174,16 +256,15 @@ mod win {
         }
     }
 
-    /// Terminates any remaining sibling processes (tray, server, cm, multi_window,
-    /// RuntimeBroker_remoto.exe) running from the same installation directory, excluding self.
+    /// Terminates all sibling RemotoControl processes (main UI, tray, server, cm, multi_window,
+    /// RuntimeBroker_remoto.exe), excluding self (and any active `updater_agent.exe`).
     pub fn terminate_sibling_processes() {
         let my_pid = unsafe { GetCurrentProcessId() };
-        let my_dir: Option<PathBuf> = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-        let my_dir_lower = my_dir
-            .as_ref()
-            .map(|d| d.to_string_lossy().to_ascii_lowercase());
+        let my_exe_name: Option<String> = PathBuf::from(
+            std::env::current_exe().unwrap_or_default(),
+        )
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase());
 
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -202,6 +283,7 @@ mod win {
                 dw_flags: 0,
                 sz_exe_file: [0u16; 260],
             };
+            let mut handles = Vec::new();
             if Process32FirstW(snap, &mut entry) != 0 {
                 loop {
                     let pid = entry.th32_process_id;
@@ -209,40 +291,19 @@ mod win {
                         let exe_name = utf16_z_to_string(&entry.sz_exe_file).to_ascii_lowercase();
                         let name_match = exe_name == "remotocontrol.exe"
                             || exe_name == "runtimebroker_remoto.exe"
-                            || exe_name == "runtimebroker_rustdesk.exe";
-                        if name_match {
+                            || exe_name == "runtimebroker_rustdesk.exe"
+                            || my_exe_name.as_deref() == Some(exe_name.as_str());
+                        if name_match && exe_name != "updater_agent.exe" {
                             let h = OpenProcess(
-                                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                                PROCESS_TERMINATE
+                                    | PROCESS_QUERY_LIMITED_INFORMATION
+                                    | SYNCHRONIZE,
                                 0,
                                 pid,
                             );
                             if !h.is_null() {
-                                let mut same_dir = true;
-                                if let Some(ref target_dir) = my_dir_lower {
-                                    let mut path_buf = [0u16; 1024];
-                                    let mut len = path_buf.len() as u32;
-                                    if QueryFullProcessImageNameW(
-                                        h,
-                                        0,
-                                        path_buf.as_mut_ptr(),
-                                        &mut len,
-                                    ) != 0
-                                    {
-                                        let full = String::from_utf16_lossy(
-                                            &path_buf[..len as usize],
-                                        )
-                                        .to_ascii_lowercase();
-                                        if !full.starts_with(target_dir)
-                                            && exe_name == "remotocontrol.exe"
-                                        {
-                                            same_dir = false;
-                                        }
-                                    }
-                                }
-                                if same_dir {
-                                    let _ = TerminateProcess(h, 0);
-                                }
-                                CloseHandle(h);
+                                let _ = TerminateProcess(h, 0);
+                                handles.push(h);
                             }
                         }
                     }
@@ -252,39 +313,79 @@ mod win {
                 }
             }
             CloseHandle(snap);
+            for h in handles {
+                let _ = WaitForSingleObject(h, 400);
+                CloseHandle(h);
+            }
         }
+    }
+
+    /// Immediate OS-level self-termination bypassing `ExitProcess` / `LdrShutdownProcess`,
+    /// which otherwise deadlocks on the Windows PEB loader lock inside Flutter/ANGLE/D3D11 DLLs.
+    pub fn terminate_self_now(exit_code: u32) -> ! {
+        log::logger().flush();
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), exit_code);
+        }
+        std::process::exit(exit_code as i32);
     }
 
     pub fn shutdown_and_exit_all() -> ! {
         log::info!("Executing RemotoControl zero-residue shutdown_and_exit_all");
 
-        // 1. Restore any active privacy curtain and super-screen display topology.
+        // 1. Restore any active privacy curtain, super-screen topology, and pressed remote keys.
         crate::remoto_privacy::deactivate_privacy_curtain();
         crate::remoto_superscreen::restore_super_screen_if_active();
+        crate::server::input_service::fix_key_down_timeout_at_exit();
 
-        // 2. Gracefully notify --cm, --server, and --service via IPC.
+        // 2. Gracefully notify external --cm and --service processes via IPC.
+        // IMPORTANT: Do NOT send Data::Close to "" here! When the service is stopped, "" is
+        // hosted in-process inside the Flutter GUI process, and its Data::Close handler calls
+        // std::process::exit(-1) on a background tokio worker thread, deadlocking LdrShutdownProcess.
         let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build();
         if let Ok(rt) = rt {
             rt.block_on(async {
-                for postfix in ["_cm", "", crate::POSTFIX_SERVICE] {
-                    if let Ok(mut conn) = crate::ipc::connect(400, postfix).await {
+                for postfix in ["_cm", crate::POSTFIX_SERVICE] {
+                    if let Ok(mut conn) = crate::ipc::connect(250, postfix).await {
                         let _ = conn.send(&crate::ipc::Data::Close).await;
                     }
                 }
-                hbb_common::tokio::time::sleep(Duration::from_millis(100)).await;
+                hbb_common::tokio::time::sleep(Duration::from_millis(80)).await;
             });
         }
 
         // 3. Synchronously wait for the Windows service to reach SERVICE_STOPPED.
         let _ = stop_service_sync(Duration::from_secs(4));
 
-        // 4. Clean up any residual sibling processes in the install directory.
+        // 4. Clean up all sibling processes (main UI, tray, server, cm, multi_window, broker).
         terminate_sibling_processes();
 
-        // 5. Terminate self immediately at OS level (avoids Flutter WM_DESTROY deadlock).
-        std::process::exit(0);
+        // 5. Terminate self directly at kernel level (zero loader-lock deadlock, zero residue).
+        terminate_self_now(0);
+    }
+}
+
+pub fn ensure_tray_running() -> bool {
+    #[cfg(windows)]
+    {
+        win::ensure_tray_running()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn restore_or_open_main_window() {
+    #[cfg(windows)]
+    {
+        win::restore_or_open_main_window();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = crate::run_me::<&str>(vec![]);
     }
 }
 
@@ -299,7 +400,18 @@ pub fn ensure_service_running_if_enabled() -> bool {
     }
 }
 
-pub fn shutdown_and_exit_all() {
+pub fn terminate_self_now(exit_code: u32) -> ! {
+    #[cfg(windows)]
+    {
+        win::terminate_self_now(exit_code);
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::exit(exit_code as i32);
+    }
+}
+
+pub fn shutdown_and_exit_all() -> ! {
     #[cfg(windows)]
     {
         win::shutdown_and_exit_all();

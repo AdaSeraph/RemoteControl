@@ -1370,7 +1370,7 @@ index 88d1854..540660c 100644
          END
      END
 diff --git a/flutter/windows/runner/service_control.h b/flutter/windows/runner/service_control.h
-index 787c36c..d40fadb 100644
+index 787c36c..5a586e8 100644
 --- a/flutter/windows/runner/service_control.h
 +++ b/flutter/windows/runner/service_control.h
 @@ -2,16 +2,27 @@
@@ -1506,12 +1506,13 @@ index 787c36c..d40fadb 100644
      std::fwprintf(stderr,
                    L"Service did not stop cleanly: Windows error %lu\n", stopped);
    }
-@@ -97,28 +179,26 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
+@@ -97,28 +179,34 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
    if (!manager) {
      return GetLastError();
    }
 +  const DWORD access = SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS |
-+                       DELETE | READ_CONTROL | WRITE_DAC;
++                       SERVICE_CHANGE_CONFIG | DELETE | READ_CONTROL |
++                       WRITE_DAC;
    ServiceHandle service(
 -      CreateServiceW(manager.get(), name, display_name.c_str(),
 -                     SERVICE_START | DELETE, SERVICE_WIN32_OWN_PROCESS,
@@ -1528,6 +1529,13 @@ index 787c36c..d40fadb 100644
    if (!service && GetLastError() == ERROR_SERVICE_EXISTS) {
 -    service.reset(OpenServiceW(manager.get(), name, SERVICE_START));
 +    service.reset(OpenServiceW(manager.get(), name, access));
++    if (service) {
++      StopService(service.get());
++      ChangeServiceConfigW(service.get(), SERVICE_WIN32_OWN_PROCESS,
++                           SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
++                           binary_path.c_str(), nullptr, nullptr, nullptr,
++                           nullptr, nullptr, display_name.c_str());
++    }
    }
    if (!service) {
      return GetLastError();
@@ -1542,7 +1550,7 @@ index 787c36c..d40fadb 100644
    if (rollback_on_failure && created && error != ERROR_SERVICE_ALREADY_RUNNING &&
        !DeleteService(service.get())) {
      const DWORD rollback_error = GetLastError();
-@@ -129,6 +209,185 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
+@@ -129,6 +217,205 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
    return error == ERROR_SERVICE_ALREADY_RUNNING ? ERROR_SUCCESS : error;
  }
  
@@ -1695,10 +1703,20 @@ index 787c36c..d40fadb 100644
 +    work_dir = work_dir.substr(0, slash);
 +  }
 +  std::wstring log_path = work_dir + L"\\setup.log";
++  std::wstring dir_lower = ToLowerW(install_dir);
++  const std::wstring legacy_suffix = L"\\rustdesk";
++  const bool is_legacy_rustdesk_dir =
++      dir_lower.size() >= legacy_suffix.size() &&
++      dir_lower.compare(dir_lower.size() - legacy_suffix.size(),
++                        legacy_suffix.size(), legacy_suffix) == 0;
++
 +  std::wstring cmd = L"\"" + installer_w +
 +                     L"\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART "
 +                     L"/NO_RELAUNCH /LOG=\"" +
 +                     log_path + L"\"";
++  if (!install_dir.empty() && !is_legacy_rustdesk_dir) {
++    cmd += L" /DIR=\"" + install_dir + L"\"";
++  }
 +
 +  STARTUPINFOW si{};
 +  si.cb = sizeof(si);
@@ -1715,7 +1733,17 @@ index 787c36c..d40fadb 100644
 +  }
 +
 +  // 5. Relaunch updated RemotoControl.exe as the logged-in desktop user (fixes UIPI drag-drop).
-+  std::wstring updated_exe = install_dir + L"\\RemotoControl.exe";
++  std::wstring default_exe = L"C:\\Program Files\\RemotoControl\\RemotoControl.exe";
++  wchar_t pf_buf[512] = {};
++  if (GetEnvironmentVariableW(L"ProgramFiles", pf_buf, 512) > 0) {
++    default_exe = std::wstring(pf_buf) + L"\\RemotoControl\\RemotoControl.exe";
++  }
++  std::wstring updated_exe =
++      is_legacy_rustdesk_dir ? default_exe : (install_dir + L"\\RemotoControl.exe");
++  if (GetFileAttributesW(updated_exe.c_str()) == INVALID_FILE_ATTRIBUTES &&
++      GetFileAttributesW(default_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
++    updated_exe = default_exe;
++  }
 +  if (GetFileAttributesW(updated_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
 +    LaunchUiAsDesktopUser(session_id, updated_exe);
 +  }
@@ -1728,7 +1756,7 @@ index 787c36c..d40fadb 100644
  inline DWORD RunCommand(int count, wchar_t** args) {
    constexpr int kRemoveArgumentCount = 4;
    constexpr int kInstallArgumentCount = 5;
-@@ -144,20 +403,36 @@ inline DWORD RunCommand(int count, wchar_t** args) {
+@@ -144,20 +431,36 @@ inline DWORD RunCommand(int count, wchar_t** args) {
        count == kInstallArgumentCount) {
      return InstallService(args[3], args[4], rollback_on_failure);
    }
@@ -1771,7 +1799,7 @@ index 787c36c..d40fadb 100644
    if (arguments.compare(0, option.size(), option) != 0 ||
        (arguments.size() > option.size() && arguments[option.size()] != L' ' &&
         arguments[option.size()] != L'\t')) {
-@@ -172,7 +447,7 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
+@@ -172,7 +475,7 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
    LocalFree(args);
    if (result != ERROR_SUCCESS) {
      std::fwprintf(stderr,
@@ -1849,6 +1877,25 @@ index f66099d..84650f3 100644
          }
          let view_only = self.get_toggle_option("view-only");
          if view_only {
+diff --git a/src/core_main.rs b/src/core_main.rs
+index b919b52..6290066 100644
+--- a/src/core_main.rs
++++ b/src/core_main.rs
+@@ -113,10 +113,11 @@ pub fn core_main() -> Option<CoreMainAction> {
+         // Because `--server` process is the System user's process. We can't get the arguments in `check_process()`.
+         // We can assume that self service running means the server is also running on Windows.
+         #[cfg(target_os = "windows")]
+-        let should_check_start_tray = crate::platform::is_self_service_running()
+-            && crate::platform::is_cur_exe_the_installed();
++        {
++            crate::remoto_lifecycle::ensure_service_running_if_enabled();
++        }
++        #[cfg(target_os = "linux")]
+         if should_check_start_tray && !crate::check_process("--tray", true) {
+-            #[cfg(target_os = "linux")]
+             hbb_common::allow_err!(crate::platform::check_autostart_config());
+             hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
+         }
 diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
 index 6969ace..6914453 100644
 --- a/src/flutter_ffi.rs
@@ -2559,10 +2606,53 @@ index a13aebb..e084bc0 100644
              if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
                  break;
 diff --git a/src/tray.rs b/src/tray.rs
-index 50e2de0..b4e6722 100644
+index 50e2de0..004ba3c 100644
 --- a/src/tray.rs
 +++ b/src/tray.rs
-@@ -200,22 +200,18 @@ fn make_tray() -> hbb_common::ResultType<()> {
+@@ -67,14 +67,25 @@ fn make_tray() -> hbb_common::ResultType<()> {
+     let hide_stop_service = crate::ui_interface::get_builtin_option(
+         keys::OPTION_HIDE_STOP_SERVICE,
+     ) == "Y";
+-    // The tray icon is only shown when the service is running, so we don't need to check
+-    // the `stop-service` option here.
++    let is_en = crate::ui_interface::get_local_option("lang".to_string())
++        .to_ascii_lowercase()
++        .starts_with("en");
++    let open_label = if is_en {
++        "Open RemotoControl".to_owned()
++    } else {
++        "打开主界面".to_owned()
++    };
++    let quit_label = if is_en {
++        "Quit RemotoControl".to_owned()
++    } else {
++        "退出程序".to_owned()
++    };
+     let quit_i = if !hide_stop_service {
+-        Some(MenuItem::new(translate("Stop service".to_owned()), true, None))
++        Some(MenuItem::new(quit_label, true, None))
+     } else {
+         None
+     };
+-    let open_i = MenuItem::new(translate("Open".to_owned()), true, None);
++    let open_i = MenuItem::new(open_label, true, None);
+     if let Some(quit_i) = &quit_i {
+         tray_menu.append_items(&[&open_i, quit_i]).ok();
+     } else {
+@@ -112,11 +123,7 @@ fn make_tray() -> hbb_common::ResultType<()> {
+         crate::platform::macos::handle_application_should_open_untitled_file();
+         #[cfg(target_os = "windows")]
+         {
+-            // Do not use "start uni link" way, it may not work on some Windows, and pop out error
+-            // dialog, I found on one user's desktop, but no idea why, Windows is shit.
+-            // Use `run_me` instead.
+-            // `allow_multiple_instances` in `flutter/windows/runner/main.cpp` allows only one instance without args.
+-            crate::run_me::<&str>(vec![]).ok();
++            crate::remoto_lifecycle::restore_or_open_main_window();
+         }
+         #[cfg(target_os = "linux")]
+         {
+@@ -200,22 +207,19 @@ fn make_tray() -> hbb_common::ResultType<()> {
                      // this process with `std::process::exit`, which skips the
                      // destructor that would remove it, leaving a ghost icon behind.
                      #[cfg(windows)]
@@ -2572,11 +2662,12 @@ index 50e2de0..b4e6722 100644
 -                        .as_mut()
 -                        .map(|t| t.set_visible(false));
 +                    {
-+                        let _ = _tray_icon
-+                            .lock()
-+                            .unwrap()
-+                            .as_mut()
-+                            .map(|t| t.set_visible(false));
++                        if let Ok(mut guard) = _tray_icon.lock() {
++                            if let Some(mut t) = guard.take() {
++                                let _ = t.set_visible(false);
++                                drop(t);
++                            }
++                        }
 +                        crate::remoto_lifecycle::shutdown_and_exit_all();
 +                    }
 +                    #[cfg(not(windows))]

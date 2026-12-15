@@ -12,7 +12,7 @@ import 'remoto_i18n.dart';
 /// Current RemotoControl release version injected at CI build time via
 /// `--dart-define=APP_VERSION=x.y.z`.
 const String kRemotoAppVersion =
-    String.fromEnvironment('APP_VERSION', defaultValue: '3.2.0');
+    String.fromEnvironment('APP_VERSION', defaultValue: '3.2.1');
 
 const String kRemotoLatestJsonUrl =
     'https://github.com/AdaSeraph/RemoteControl/releases/latest/download/latest.json';
@@ -111,7 +111,10 @@ class RemotoUpdaterController extends GetxController {
   }
 
   /// Check GitHub Releases `latest.json` (with China mirror fallback + Ed25519 signature check).
-  Future<RemotoReleaseInfo?> checkForUpdate({bool silent = true}) async {
+  Future<RemotoReleaseInfo?> checkForUpdate({
+    bool silent = true,
+    bool allowReinstallCurrent = false,
+  }) async {
     if (checking.value) return latestRelease.value;
     checking.value = true;
     if (!silent) {
@@ -153,6 +156,8 @@ class RemotoUpdaterController extends GetxController {
       latestRelease.value = info;
       if (compareRemotoVersions(info.version, kRemotoAppVersion) > 0) {
         hasUpdate.value = true;
+        return info;
+      } else if (allowReinstallCurrent) {
         return info;
       } else {
         hasUpdate.value = false;
@@ -362,7 +367,11 @@ class RemotoUpdaterController extends GetxController {
   }
 }
 
-void showRemotoUpdateDialog(BuildContext context, RemotoReleaseInfo info) {
+void showRemotoUpdateDialog(
+  BuildContext context,
+  RemotoReleaseInfo info, {
+  bool isReinstallTest = false,
+}) {
   final ctrl = RemotoUpdaterController.instance;
   final isDark = Theme.of(context).brightness == Brightness.dark;
   final bg = isDark ? const Color(0xFF1B1E26) : Colors.white;
@@ -416,7 +425,11 @@ void showRemotoUpdateDialog(BuildContext context, RemotoReleaseInfo info) {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          rt('发现新版本 v${info.version}', 'New Version v${info.version} Available'),
+                          isReinstallTest
+                              ? rt('云端热更新自检 v${info.version}',
+                                  'Cloud Hot-Update Self-Test v${info.version}')
+                              : rt('发现新版本 v${info.version}',
+                                  'New Version v${info.version} Available'),
                           style: TextStyle(
                             fontSize: 17,
                             fontWeight: FontWeight.w600,
@@ -490,7 +503,9 @@ void showRemotoUpdateDialog(BuildContext context, RemotoReleaseInfo info) {
                     child: Text(
                       busy
                           ? rt('升级中...', 'Updating...')
-                          : rt('立即静默升级（免 UAC）', 'Update Now (0 UAC)'),
+                          : (isReinstallTest
+                              ? rt('开始静默热更自检（免 UAC）', 'Run 0-UAC Hot-Update Test')
+                              : rt('立即静默升级（免 UAC）', 'Update Now (0 UAC)')),
                     ),
                   ),
                 ],

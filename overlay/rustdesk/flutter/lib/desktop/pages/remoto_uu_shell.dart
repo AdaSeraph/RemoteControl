@@ -284,6 +284,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   }
 
   Future<void> _performMinimizeToTray() async {
+    try {
+      bind.mainEnsureServiceStarted();
+    } catch (_) {}
     _windowHidden = true;
     try {
       await windowManager.hide();
@@ -1004,6 +1007,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 _shell.openSettings(3);
               } else if (value == 'about') {
                 _shell.openSettings(4);
+              } else if (value == 'minimize_tray') {
+                await _performMinimizeToTray();
+              } else if (value == 'quit_app') {
+                await _performExitApp();
               }
             },
             itemBuilder: (_) => [
@@ -1013,7 +1020,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   children: [
                     Icon(Icons.dns_outlined, size: 17, color: iconColor),
                     const SizedBox(width: 10),
-                    const Text('服务器配置', style: TextStyle(fontSize: 13.5)),
+                    Text(rt('服务器配置', 'Server Config'),
+                        style: const TextStyle(fontSize: 13.5)),
                   ],
                 ),
               ),
@@ -1023,7 +1031,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   children: [
                     Icon(Icons.info_outline_rounded, size: 17, color: iconColor),
                     const SizedBox(width: 10),
-                    const Text('关于', style: TextStyle(fontSize: 13.5)),
+                    Text(rt('关于', 'About'),
+                        style: const TextStyle(fontSize: 13.5)),
                   ],
                 ),
               ),
@@ -1033,7 +1042,39 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   children: [
                     Icon(Icons.arrow_circle_up_outlined, size: 17, color: iconColor),
                     const SizedBox(width: 10),
-                    const Text('检查更新', style: TextStyle(fontSize: 13.5)),
+                    Text(rt('检查更新', 'Check for Updates'),
+                        style: const TextStyle(fontSize: 13.5)),
+                  ],
+                ),
+              ),
+              const PopupMenuDivider(height: 8),
+              PopupMenuItem(
+                value: 'minimize_tray',
+                child: Row(
+                  children: [
+                    Icon(Icons.vertical_align_bottom_rounded,
+                        size: 17, color: iconColor),
+                    const SizedBox(width: 10),
+                    Text(rt('最小化到托盘', 'Minimize to Tray'),
+                        style: const TextStyle(fontSize: 13.5)),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'quit_app',
+                child: Row(
+                  children: [
+                    const Icon(Icons.power_settings_new_rounded,
+                        size: 17, color: Color(0xFFEF4444)),
+                    const SizedBox(width: 10),
+                    Text(
+                      rt('彻底退出程序', 'Quit Completely'),
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        color: Color(0xFFEF4444),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -2958,7 +2999,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         dividerColor: dividerColor,
         icon: Icons.rocket_launch_outlined,
         title: 'RemotoControl v$kRemotoAppVersion',
-        subtitle: '纯 UDP 低延迟远程桌面客户端 · 支持应用内一键静默更新',
+        subtitle: rt(
+          '纯 UDP 低延迟远程桌面客户端 · 支持应用内免 UAC 静默热更新',
+          'Pure-UDP low-latency remote desktop · 0-UAC signed hot-updates',
+        ),
         trailing: Obx(() => ElevatedButton(
               onPressed: updater.checking.value
                   ? null
@@ -2970,7 +3014,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                       } else {
                         _toast(updater.statusText.value.isNotEmpty
                             ? updater.statusText.value
-                            : '当前已是最新版本 ($kRemotoAppVersion)');
+                            : rt('当前已是最新版本 ($kRemotoAppVersion)',
+                                'Already up to date ($kRemotoAppVersion)'));
                       }
                     },
               style: ElevatedButton.styleFrom(
@@ -2980,7 +3025,53 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               child: Text(
-                updater.checking.value ? '检查中...' : '检查更新',
+                updater.checking.value
+                    ? rt('检查中...', 'Checking...')
+                    : rt('检查更新', 'Check Update'),
+                style: const TextStyle(fontSize: 13),
+              ),
+            )),
+      ),
+      _SettingsCard(
+        isDark: isDark,
+        dividerColor: dividerColor,
+        icon: Icons.verified_outlined,
+        title: rt('云端热更新全链路自检', 'Cloud Hot-Update Full Self-Test'),
+        subtitle: rt(
+          '即使当前已是最新版本，也可拉取云端已签名安装包，完整验证 Ed25519 + SHA256 验签与免 UAC 系统服务静默覆盖升级',
+          'Pull the latest signed GitHub release and run the full Ed25519 + SHA256 + 0-UAC SYSTEM service silent upgrade pipeline on demand',
+        ),
+        trailing: Obx(() => OutlinedButton(
+              onPressed: updater.checking.value
+                  ? null
+                  : () async {
+                      final info = await updater.checkForUpdate(
+                        silent: false,
+                        allowReinstallCurrent: true,
+                      );
+                      if (!mounted) return;
+                      if (info != null) {
+                        final isReinstall =
+                            compareRemotoVersions(info.version, kRemotoAppVersion) <= 0;
+                        showRemotoUpdateDialog(
+                          context,
+                          info,
+                          isReinstallTest: isReinstall,
+                        );
+                      } else {
+                        _toast(updater.statusText.value.isNotEmpty
+                            ? updater.statusText.value
+                            : rt('拉取云端更新清单失败', 'Failed to fetch release manifest'));
+                      }
+                    },
+              style: OutlinedButton.styleFrom(
+                side: BorderSide(color: dividerColor),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              child: Text(
+                updater.checking.value
+                    ? rt('拉取中...', 'Fetching...')
+                    : rt('测试云端热更', 'Test Hot-Update'),
                 style: const TextStyle(fontSize: 13),
               ),
             )),

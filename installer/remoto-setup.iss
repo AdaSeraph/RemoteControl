@@ -1,11 +1,11 @@
 ; One-click Windows x64 installer for RemotoControl (Pure-UDP)
-; Installs to C:\Program Files\RemotoControl (isolated from official RustDesk),
-; registers & starts the RemotoControl Windows service via native C++ --service-control
+; Installs strictly to C:\Program Files\RemotoControl (isolated from official RustDesk),
+; registers & updates the RemotoControl Windows service via native C++ --service-control
 ; (granting Interactive User start/stop DACL for 0-UAC exit & restart), and supports
 ; /VERYSILENT out-of-process hot-updates with zero file-lock conflicts.
 
 #ifndef AppVersion
-  #define AppVersion "3.2.0"
+  #define AppVersion "3.2.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\rustdesk\flutter\build\windows\x64\runner\Release"
@@ -14,7 +14,7 @@
   #define OutputDir "..\release-out"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "RemotoControl-v3.2.0-win64"
+  #define OutputBaseFilename "RemotoControl-v3.2.1-win64"
 #endif
 
 [Setup]
@@ -23,6 +23,7 @@ AppName=RemotoControl
 AppVersion={#AppVersion}
 AppPublisher=RemotoControl
 DefaultDirName={autopf}\RemotoControl
+UsePreviousAppDir=no
 DefaultGroupName=RemotoControl
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
@@ -42,6 +43,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[Dirs]
+Name: "{commonappdata}\RemotoControl"; Permissions: users-modify
+Name: "{commonappdata}\RemotoControl\staging"; Permissions: users-modify
+
+[Registry]
+Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\RemotoControl"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekey
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -50,12 +58,12 @@ Name: "{group}\RemotoControl"; Filename: "{app}\RemotoControl.exe"
 Name: "{autodesktop}\RemotoControl"; Filename: "{app}\RemotoControl.exe"; Tasks: desktopicon
 
 [Run]
-; Install & start the background Windows service cleanly via pure C++ --service-control
-; (no secondary taskkill, no unquoted cmd /c relaunch race, sets IU start/stop DACL).
+; Install/update & start the background Windows service cleanly via pure C++ --service-control
+; (updates lpBinaryPathName via ChangeServiceConfigW, sets IU start/stop DACL, starts service).
 Filename: "{app}\RemotoControl.exe"; Parameters: "--service-control create-service RemotoControl ""{app}\RemotoControl.exe"""; StatusMsg: "Installing RemotoControl service..."; Flags: runhidden waituntilterminated
 ; Interactive install: offer launch checkbox on finish page (as logged-in desktop user).
 Filename: "{app}\RemotoControl.exe"; Description: "{cm:LaunchProgram,RemotoControl}"; Flags: nowait postinstall runasoriginaluser skipifsilent
-; Silent install fallback (when NOT invoked by updater_agent with /NO_RELAUNCH): relaunch as original user.
+; Silent install fallback (when NOT invoked by updater_agent with /NO_RELAUNCH): relaunch.
 Filename: "{app}\RemotoControl.exe"; Flags: nowait runasoriginaluser skipifnotsilent; Check: ShouldRelaunchAfterSilent
 
 [UninstallRun]
@@ -72,6 +80,7 @@ var
   ResultCode: Integer;
   I: Integer;
   AppExe: String;
+  LegacyExe: String;
 begin
   // Prefer native --service-control stop which polls strictly until SERVICE_STOPPED.
   AppExe := ExpandConstant('{app}\RemotoControl.exe');
@@ -90,6 +99,12 @@ begin
     Sleep(300);
   end;
   Sleep(400);
+
+  // Clean up legacy v3.1.x / v3.2.0 RemotoControl.exe accidentally placed inside {autopf}\RustDesk.
+  LegacyExe := ExpandConstant('{autopf}\RustDesk\RemotoControl.exe');
+  if (CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\RustDesk')) <> 0) and FileExists(LegacyExe) then begin
+    DeleteFile(LegacyExe);
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
