@@ -274,18 +274,7 @@ mod win {
 
     /// Terminates any lingering SYSTEM-level privacy broker processes (called by `--service`
     /// while it still holds SYSTEM privileges during shutdown).
-    pub fn wait_and_terminate_handle(handle: *mut std::ffi::c_void, grace_ms: u32) {
-    #[cfg(windows)]
-    {
-        win::wait_and_terminate_handle(handle, grace_ms);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (handle, grace_ms);
-    }
-}
-
-pub fn terminate_system_brokers() {
+    pub fn terminate_system_brokers() {
         let my_pid = unsafe { GetCurrentProcessId() };
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -399,25 +388,7 @@ pub fn terminate_system_brokers() {
 
     /// Immediate OS-level self-termination bypassing `ExitProcess` / `LdrShutdownProcess`,
     /// which otherwise deadlocks on the Windows PEB loader lock inside Flutter/ANGLE/D3D11 DLLs.
-    pub fn wait_and_terminate_handle(handle: *mut std::ffi::c_void, grace_ms: u32) {
-    #[cfg(windows)]
-    {
-        win::wait_and_terminate_handle(handle, grace_ms);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (handle, grace_ms);
-    }
-}
-
-pub fn terminate_system_brokers() {
-    #[cfg(windows)]
-    {
-        win::terminate_system_brokers();
-    }
-}
-
-pub fn terminate_self_now(exit_code: u32) -> ! {
+    pub fn terminate_self_now(exit_code: u32) -> ! {
         log::logger().flush();
         unsafe {
             let _ = TerminateProcess(GetCurrentProcess(), exit_code);
