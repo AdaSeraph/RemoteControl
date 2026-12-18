@@ -1350,7 +1350,7 @@ index 77a8af8..882722f 100644
      source: git
      version: "0.1.0"
 diff --git a/flutter/windows/CMakeLists.txt b/flutter/windows/CMakeLists.txt
-index 926941b..e5670fb 100644
+index 926941b..3c1cf7a 100644
 --- a/flutter/windows/CMakeLists.txt
 +++ b/flutter/windows/CMakeLists.txt
 @@ -4,7 +4,7 @@ project(rustdesk LANGUAGES CXX)
@@ -1362,6 +1362,34 @@ index 926941b..e5670fb 100644
  
  # Explicitly opt into modern CMake behaviors to avoid warnings with recent
  # versions of CMake.
+@@ -85,7 +85,7 @@ endif()
+ set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
+ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
+ 
+-install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
++install(TARGETS ${BINARY_NAME} remoto_updater RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+   COMPONENT Runtime)
+ 
+ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
+diff --git a/flutter/windows/runner/CMakeLists.txt b/flutter/windows/runner/CMakeLists.txt
+index 2dbf0a9..04dfe42 100644
+--- a/flutter/windows/runner/CMakeLists.txt
++++ b/flutter/windows/runner/CMakeLists.txt
+@@ -38,3 +38,14 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+ 
+ # Run the Flutter tool portions of the build. This must not be removed.
+ add_dependencies(${BINARY_NAME} flutter_assemble)
++
++# Standalone zero-DLL-dependency Win32 out-of-process updater agent.
++# Copied to C:\ProgramData\RemotoControl\staging\updater_agent.exe by the SYSTEM service
++# so hot-updates run with zero Flutter/plugin DLL dependencies and zero locks on install_dir.
++add_executable(remoto_updater WIN32
++  "updater_main.cpp"
++)
++apply_standard_settings(remoto_updater)
++target_compile_definitions(remoto_updater PRIVATE "NOMINMAX")
++target_link_libraries(remoto_updater PRIVATE advapi32 shell32 userenv wtsapi32)
++target_include_directories(remoto_updater PRIVATE "${CMAKE_SOURCE_DIR}")
 diff --git a/flutter/windows/runner/Runner.rc b/flutter/windows/runner/Runner.rc
 index 88d1854..540660c 100644
 --- a/flutter/windows/runner/Runner.rc
@@ -1387,7 +1415,7 @@ index 88d1854..540660c 100644
          END
      END
 diff --git a/flutter/windows/runner/service_control.h b/flutter/windows/runner/service_control.h
-index 787c36c..5a586e8 100644
+index 787c36c..333a43b 100644
 --- a/flutter/windows/runner/service_control.h
 +++ b/flutter/windows/runner/service_control.h
 @@ -2,16 +2,27 @@
@@ -1567,7 +1595,7 @@ index 787c36c..5a586e8 100644
    if (rollback_on_failure && created && error != ERROR_SERVICE_ALREADY_RUNNING &&
        !DeleteService(service.get())) {
      const DWORD rollback_error = GetLastError();
-@@ -129,6 +217,205 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
+@@ -129,6 +217,259 @@ inline DWORD InstallService(const wchar_t* name, const wchar_t* executable,
    return error == ERROR_SERVICE_ALREADY_RUNNING ? ERROR_SUCCESS : error;
  }
  
@@ -1690,35 +1718,82 @@ index 787c36c..5a586e8 100644
 +  CloseHandle(user_token);
 +}
 +
++inline std::wstring StripVerbatimPrefix(std::wstring s) {
++  if (s.rfind(L"\\\\?\\UNC\\", 0) == 0) {
++    return L"\\\\" + s.substr(8);
++  }
++  if (s.rfind(L"\\\\?\\", 0) == 0) {
++    return s.substr(4);
++  }
++  return s;
++}
++
++inline void AppendUpdaterLog(const std::wstring& log_file,
++                             const std::wstring& message) {
++  HANDLE hf = CreateFileW(log_file.c_str(), FILE_APPEND_DATA,
++                          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
++                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
++  if (hf == INVALID_HANDLE_VALUE) return;
++  SYSTEMTIME st{};
++  GetLocalTime(&st);
++  wchar_t prefix[64] = {};
++  std::swprintf(prefix, 64, L"[%04u-%02u-%02u %02u:%02u:%02u] ",
++                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
++  std::wstring full = std::wstring(prefix) + message + L"\r\n";
++  int utf8_len = WideCharToMultiByte(CP_UTF8, 0, full.c_str(),
++                                     static_cast<int>(full.size()), nullptr, 0,
++                                     nullptr, nullptr);
++  if (utf8_len > 0) {
++    std::string utf8(static_cast<size_t>(utf8_len), '\0');
++    WideCharToMultiByte(CP_UTF8, 0, full.c_str(), static_cast<int>(full.size()),
++                        utf8.data(), utf8_len, nullptr, nullptr);
++    DWORD written = 0;
++    WriteFile(hf, utf8.data(), static_cast<DWORD>(utf8.size()), &written,
++              nullptr);
++  }
++  CloseHandle(hf);
++}
++
 +// Pure Win32 out-of-process updater agent (runs from C:\ProgramData\RemotoControl\staging\
 +// with ZERO handles to C:\Program Files\RemotoControl\ and ZERO DLL dependencies).
 +inline DWORD RunStagedUpdate(const wchar_t* installer_path, DWORD session_id,
 +                             const wchar_t* install_dir_raw) {
-+  std::wstring install_dir(install_dir_raw);
++  std::wstring installer_w = StripVerbatimPrefix(std::wstring(installer_path));
++  std::wstring install_dir = StripVerbatimPrefix(std::wstring(install_dir_raw));
 +  while (!install_dir.empty() && install_dir.back() == L'\\') {
 +    install_dir.pop_back();
 +  }
 +
-+  // Give the UI process a brief moment to exit cleanly after IPC handoff.
-+  Sleep(250);
-+
-+  // 1. Strictly stop the Windows service and poll until SERVICE_STOPPED.
-+  StopServiceByName(L"RemotoControl");
-+
-+  // 2. Kill any remaining processes inside install_dir (including RuntimeBroker_remoto.exe).
-+  KillProcessesInDir(install_dir);
-+
-+  // 3. Probe exclusive write locks on all critical binaries/DLLs (up to 6s).
-+  WaitForWriteLocksReleased(install_dir);
-+
-+  // 4. Run Inno Setup silently from staging directory with /NO_RELAUNCH so we
-+  //    relaunch the updated UI cleanly using the non-elevated desktop user token.
-+  std::wstring installer_w(installer_path);
 +  std::wstring work_dir = installer_w;
 +  const auto slash = work_dir.find_last_of(L'\\');
 +  if (slash != std::wstring::npos) {
 +    work_dir = work_dir.substr(0, slash);
 +  }
++  const std::wstring agent_log = work_dir + L"\\updater_agent.log";
++  AppendUpdaterLog(agent_log, L"RunStagedUpdate started: installer=" +
++                                  installer_w + L" install_dir=" + install_dir +
++                                  L" session_id=" + std::to_wstring(session_id));
++
++  // Give the UI process a brief moment to exit cleanly after IPC handoff.
++  Sleep(250);
++
++  // 1. Strictly stop the Windows service and poll until SERVICE_STOPPED.
++  const DWORD stop_res = StopServiceByName(L"RemotoControl");
++  AppendUpdaterLog(agent_log,
++                   L"StopServiceByName(RemotoControl) => " +
++                       std::to_wstring(stop_res));
++
++  // 2. Kill any remaining processes inside install_dir (including RuntimeBroker_remoto.exe).
++  KillProcessesInDir(install_dir);
++
++  // 3. Probe exclusive write locks on all critical binaries/DLLs (up to 6s).
++  const bool locks_free = WaitForWriteLocksReleased(install_dir);
++  AppendUpdaterLog(agent_log,
++                   std::wstring(L"WaitForWriteLocksReleased => ") +
++                       (locks_free ? L"true" : L"false"));
++
++  // 4. Run Inno Setup silently from staging directory with /NO_RELAUNCH so we
++  //    relaunch the updated UI cleanly using the non-elevated desktop user token.
 +  std::wstring log_path = work_dir + L"\\setup.log";
 +  std::wstring dir_lower = ToLowerW(install_dir);
 +  const std::wstring legacy_suffix = L"\\rustdesk";
@@ -1735,18 +1810,24 @@ index 787c36c..5a586e8 100644
 +    cmd += L" /DIR=\"" + install_dir + L"\"";
 +  }
 +
++  AppendUpdaterLog(agent_log, L"Spawning installer: " + cmd);
 +  STARTUPINFOW si{};
 +  si.cb = sizeof(si);
 +  PROCESS_INFORMATION pi{};
 +  DWORD exit_code = ERROR_GEN_FAILURE;
 +  if (CreateProcessW(installer_w.c_str(), cmd.data(), nullptr, nullptr, FALSE,
 +                     CREATE_NO_WINDOW, nullptr, work_dir.c_str(), &si, &pi)) {
-+    WaitForSingleObject(pi.hProcess, 180000);
++    const DWORD wait_res = WaitForSingleObject(pi.hProcess, 180000);
 +    GetExitCodeProcess(pi.hProcess, &exit_code);
 +    CloseHandle(pi.hThread);
 +    CloseHandle(pi.hProcess);
++    AppendUpdaterLog(agent_log, L"Installer finished: wait_res=" +
++                                    std::to_wstring(wait_res) + L" exit_code=" +
++                                    std::to_wstring(exit_code));
 +  } else {
 +    exit_code = GetLastError();
++    AppendUpdaterLog(agent_log, L"CreateProcessW failed: GetLastError=" +
++                                    std::to_wstring(exit_code));
 +  }
 +
 +  // 5. Relaunch updated RemotoControl.exe as the logged-in desktop user (fixes UIPI drag-drop).
@@ -1762,18 +1843,19 @@ index 787c36c..5a586e8 100644
 +    updated_exe = default_exe;
 +  }
 +  if (GetFileAttributesW(updated_exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
++    AppendUpdaterLog(agent_log, L"Launching updated UI: " + updated_exe);
 +    LaunchUiAsDesktopUser(session_id, updated_exe);
 +  }
 +
 +  // 6. Clean up staged installer package.
-+  DeleteFileW(installer_path);
++  DeleteFileW(installer_w.c_str());
 +  return exit_code;
 +}
 +
  inline DWORD RunCommand(int count, wchar_t** args) {
    constexpr int kRemoveArgumentCount = 4;
    constexpr int kInstallArgumentCount = 5;
-@@ -144,20 +431,36 @@ inline DWORD RunCommand(int count, wchar_t** args) {
+@@ -144,20 +485,36 @@ inline DWORD RunCommand(int count, wchar_t** args) {
        count == kInstallArgumentCount) {
      return InstallService(args[3], args[4], rollback_on_failure);
    }
@@ -1816,7 +1898,7 @@ index 787c36c..5a586e8 100644
    if (arguments.compare(0, option.size(), option) != 0 ||
        (arguments.size() > option.size() && arguments[option.size()] != L' ' &&
         arguments[option.size()] != L'\t')) {
-@@ -172,7 +475,7 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
+@@ -172,7 +529,7 @@ inline std::optional<DWORD> HandleCommand(const wchar_t* command_line) {
    LocalFree(args);
    if (result != ERROR_SUCCESS) {
      std::fwprintf(stderr,
@@ -1826,19 +1908,20 @@ index 787c36c..5a586e8 100644
    }
    return result;
 diff --git a/src/client.rs b/src/client.rs
-index f66099d..84650f3 100644
+index f66099d..08b6b2b 100644
 --- a/src/client.rs
 +++ b/src/client.rs
-@@ -111,7 +111,7 @@ pub const MILLI1: Duration = Duration::from_millis(1);
+@@ -111,6 +111,9 @@ pub const MILLI1: Duration = Duration::from_millis(1);
  pub const SEC30: Duration = Duration::from_secs(30);
  // Empirical restart reconnect grace window.
  const RESTART_REMOTE_DEVICE_GRACE: Duration = Duration::from_secs(5 * 60);
--pub const VIDEO_QUEUE_SIZE: usize = 120;
-+pub const VIDEO_QUEUE_SIZE: usize = 6; // low-latency: drop stale frames, request keyframe
++// Each overflow drops a frame and requests a key frame; a tiny queue turns any decode
++// hiccup into a key-frame storm that saturates the link. Latency is bounded by the
++// server-side ack flow control and the client's auto-FPS logic instead.
+ pub const VIDEO_QUEUE_SIZE: usize = 120;
  const MAX_DECODE_FAIL_COUNTER: usize = 3;
  
- pub const LOGIN_MSG_PASSWORD_EMPTY: &str = "Empty Password";
-@@ -133,7 +133,7 @@ pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
+@@ -133,7 +136,7 @@ pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
  pub const SCRAP_X11_REF_URL: &str = "https://rustdesk.com/docs/en/manual/linux/#x11-required";
  
  #[cfg(not(target_os = "linux"))]
@@ -1847,7 +1930,7 @@ index f66099d..84650f3 100644
  
  #[cfg(feature = "flutter")]
  #[cfg(not(any(target_os = "android", target_os = "ios")))]
-@@ -1864,6 +1864,18 @@ impl Client {
+@@ -1864,6 +1867,18 @@ impl Client {
          // The proxy's address family does not constrain the relay target.
          let relay_server = check_port(relay_server, RELAY_PORT);
          let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
@@ -1866,7 +1949,7 @@ index f66099d..84650f3 100644
          let mut conn = connect_tcp(
              ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
              CONNECT_TIMEOUT,
-@@ -3398,15 +3410,18 @@ impl LoginConfigHandler {
+@@ -3398,15 +3413,18 @@ impl LoginConfigHandler {
                  quality
              };
              msg.custom_image_quality = quality << 8;
@@ -2541,10 +2624,10 @@ index d095d01..bf1fd8f 100644
          let run_done;
          if crate::platform::is_root() {
 diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
-index 96ffa63..01e9986 100644
+index 96ffa63..2ff1067 100644
 --- a/src/server/video_qos.rs
 +++ b/src/server/video_qos.rs
-@@ -48,11 +48,11 @@ delay:
+@@ -48,10 +48,12 @@ delay:
  */
  
  // Constants
@@ -2553,13 +2636,13 @@ index 96ffa63..01e9986 100644
  pub const MIN_FPS: u32 = 1;
  pub const MAX_FPS: u32 = 120;
 -pub const INIT_FPS: u32 = 15;
--const MIN_AUTO_FPS: u32 = 5;
 +pub const INIT_FPS: u32 = 60;
-+const MIN_AUTO_FPS: u32 = 30;
++// Must stay low: on a slow link the QoS has to be able to cut FPS hard, otherwise frames
++// queue up faster than they drain and the session goes "picture but no control".
+ const MIN_AUTO_FPS: u32 = 5;
  
  // Bitrate ratio constants for different quality levels
- const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
-@@ -466,21 +466,24 @@ impl VideoQoS {
+@@ -466,21 +468,25 @@ impl VideoQoS {
          // bitrate-targeted encoders keep the bitrate, so the bitrate has to come down first.
          let bitrate_first = self.can_reduce_bitrate();
  
@@ -2575,20 +2658,21 @@ index 96ffa63..01e9986 100644
 -        // Calculate minimum acceptable delay-fps product
 -        let dividend_ms = DELAY_THRESHOLD_150MS * min_fps;
 -
-+        // For bad network, small fps means quick reaction and high quality;
-+        // scale thresholds to the viewer's requested FPS cap (60/120) so streams
-+        // prioritize lowering bitrate before FPS and recover smoothly to full cap.
++        // On a good network the target is the viewer's own FPS cap (60/120); on a bad
++        // one FPS may fall to the low floor below so the delay stays bounded.
          let mut adjust_ratio = false;
          let mut reduce_bitrate = false;
          if let Some(user) = self.users.get_mut(&id) {
 +            let user_cap = user.fps_cap();
 +            let normal_fps = user_cap;
++            // Floor used under bad network (upstream values): small fps means quick
++            // reaction and keeps the delay bounded.
 +            let min_fps = if target_ratio >= BR_BEST {
-+                (user_cap * 2 / 3).max(MIN_AUTO_FPS)
++                8
 +            } else if target_ratio >= BR_BALANCED {
-+                (user_cap * 3 / 4).max(MIN_AUTO_FPS)
++                10
 +            } else {
-+                (user_cap * 4 / 5).max(MIN_AUTO_FPS)
++                12
 +            }
 +            .min(user_cap);
 +            let dividend_ms = DELAY_THRESHOLD_150MS * min_fps;
@@ -2596,7 +2680,7 @@ index 96ffa63..01e9986 100644
              let delay = delay.max(10);
              // The reply closes the outstanding probe, braked or not.
              user.delay.stall_ticks = 0;
-@@ -495,27 +498,22 @@ impl VideoQoS {
+@@ -495,27 +501,22 @@ impl VideoQoS {
              // Each viewer adapts from its own target, starts at INIT_FPS and is capped
              // by its own limit.  The stream follows the slowest viewer in adjust_fps;
              // neither that minimum nor another viewer's limit feeds back into it.
@@ -2628,7 +2712,7 @@ index 96ffa63..01e9986 100644
                  } else {
                      0
                  };
-@@ -544,7 +542,7 @@ impl VideoQoS {
+@@ -544,7 +545,7 @@ impl VideoQoS {
              if user.delay.increase_fps_count >= 3 {
                  // After 3 stable samples, try increasing FPS
                  user.delay.increase_fps_count = 0;
@@ -2638,28 +2722,21 @@ index 96ffa63..01e9986 100644
  
              // Reset quick increase counter if network condition worsens
 diff --git a/src/server/video_service.rs b/src/server/video_service.rs
-index a13aebb..e084bc0 100644
+index a13aebb..227a593 100644
 --- a/src/server/video_service.rs
 +++ b/src/server/video_service.rs
-@@ -1007,13 +1007,16 @@ fn run(vs: VideoService) -> ResultType<()> {
+@@ -1007,6 +1007,11 @@ fn run(vs: VideoService) -> ResultType<()> {
          }
  
          let mut fetched_conn_ids = HashSet::new();
--        let timeout_millis = 3_000u64;
-+        // Low-latency: never block the encoder longer than one frame interval waiting
-+        // for client acks. Lost/late frames are simply superseded by newer ones.
-+        let timeout_millis = (spf.as_millis() as u64).max(2);
++        // Flow control: wait for every viewer to ack the current frame before encoding the
++        // next one, so at most one frame per connection is in flight. Without this wait the
++        // encoder outruns the link, the per-connection video channel (unbounded) grows
++        // without limit, and the viewer sees an ever more stale picture while its input
++        // appears to have no effect.
+         let timeout_millis = 3_000u64;
          let wait_begin = Instant::now();
          while wait_begin.elapsed().as_millis() < timeout_millis as _ {
-             if vs.source.is_monitor() {
-                 check_privacy_mode_changed(&sp, display_idx, &c)?;
-             }
--            frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
-+            let remaining = timeout_millis.saturating_sub(wait_begin.elapsed().as_millis() as u64).max(1);
-+            frame_controller.try_wait_next(&mut fetched_conn_ids, remaining);
-             // break if all connections have received current frame
-             if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
-                 break;
 diff --git a/src/tray.rs b/src/tray.rs
 index 50e2de0..004ba3c 100644
 --- a/src/tray.rs

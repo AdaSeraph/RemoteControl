@@ -17,6 +17,7 @@ $rustdeskOverlayRelPaths = @(
   "flutter/lib/utils/remoto_updater.dart",
   "flutter/lib/utils/remoto_i18n.dart",
   "flutter/windows/runner/resources/app_icon.ico",
+  "flutter/windows/runner/updater_main.cpp",
   "res/tray-icon.ico",
   "src/remoto_lifecycle.rs",
   "src/remoto_updater_service.rs",

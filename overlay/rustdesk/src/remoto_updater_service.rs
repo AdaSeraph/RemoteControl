@@ -139,6 +139,20 @@ mod win {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
     }
 
+    /// Strips the Windows verbatim path prefix (`\\?\` or `\\?\UNC\`) returned by
+    /// `std::fs::canonicalize`, because Win32 `CreateProcessW(lpCurrentDirectory)` and
+    /// Inno Setup's `/LOG=` / `/DIR=` switches reject verbatim paths.
+    fn strip_verbatim_prefix(path: &Path) -> String {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{}", rest)
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s.into_owned()
+        }
+    }
+
     pub fn current_session_id() -> u32 {
         let mut sid: u32 = 0;
         unsafe {
@@ -220,25 +234,71 @@ mod win {
             .ok_or_else(|| "missing install dir".to_string())?
             .to_path_buf();
 
-        // Copy ourselves to staging\updater_agent.exe so it holds ZERO locks on install_dir.
-        let agent_path = stage.join("updater_agent.exe");
-        std::fs::copy(&current_exe, &agent_path)
-            .map_err(|e| format!("copy updater_agent failed: {e}"))?;
+        let clean_inst = strip_verbatim_prefix(&canon_inst);
+        let clean_install_dir = strip_verbatim_prefix(&install_dir);
+
+        // Prefer the standalone zero-DLL Win32 `remoto_updater.exe` so the staged agent
+        // never fails with STATUS_DLL_NOT_FOUND (0xC0000135) due to Flutter/plugin DLLs.
+        // Fallback: copy `RemotoControl.exe` plus its runner DLLs (excluding librustdesk.dll)
+        // into `staging\agent\` so the loader resolves every implicit import cleanly.
+        let standalone_updater = install_dir.join("remoto_updater.exe");
+        let (agent_path, agent_work_dir) = if standalone_updater.exists() {
+            let dst = stage.join("updater_agent.exe");
+            let dst = if std::fs::copy(&standalone_updater, &dst).is_ok() {
+                dst
+            } else {
+                let alt = stage.join(format!("updater_agent_{}.exe", std::process::id()));
+                std::fs::copy(&standalone_updater, &alt)
+                    .map_err(|e| format!("copy remoto_updater failed: {e}"))?;
+                alt
+            };
+            (dst, stage.clone())
+        } else {
+            let agent_dir = stage.join("agent");
+            std::fs::create_dir_all(&agent_dir)
+                .map_err(|e| format!("create agent staging dir failed: {e}"))?;
+            let dst = agent_dir.join("updater_agent.exe");
+            std::fs::copy(&current_exe, &dst)
+                .map_err(|e| format!("copy fallback updater_agent failed: {e}"))?;
+            if let Ok(entries) = std::fs::read_dir(&install_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let is_dll = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("dll"))
+                        .unwrap_or(false);
+                    if !is_dll {
+                        continue;
+                    }
+                    let Some(name) = path.file_name() else {
+                        continue;
+                    };
+                    if name.to_string_lossy().eq_ignore_ascii_case("librustdesk.dll") {
+                        continue;
+                    }
+                    let _ = std::fs::copy(&path, agent_dir.join(name));
+                }
+            }
+            (dst, agent_dir)
+        };
 
         log::info!(
-            "SYSTEM service launching out-of-process updater agent for v{} (session {})",
+            "SYSTEM service launching out-of-process updater agent {:?} for v{} (session {}, installer {})",
+            agent_path,
             version,
-            session_id
+            session_id,
+            clean_inst
         );
 
         std::process::Command::new(&agent_path)
             .args([
                 "--run-staged-update",
-                &canon_inst.to_string_lossy(),
+                &clean_inst,
                 &session_id.to_string(),
-                &install_dir.to_string_lossy(),
+                &clean_install_dir,
             ])
-            .current_dir(&stage)
+            .current_dir(&agent_work_dir)
             .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("spawn updater_agent failed: {e}"))?;
