@@ -636,7 +636,19 @@ mod tests {
     fn detects_physical_nic() {
         let nic = best_physical_nic();
         println!("Detected physical NIC (dual-stack): {:?}", nic);
-        #[cfg(windows)]
-        assert!(nic.is_some(), "expected an active physical NIC on Windows");
+        if let Some(nic) = nic {
+            assert!(
+                nic.ipv4().is_some() || nic.ipv6.is_some(),
+                "detected NIC must expose at least one preferred unicast IP"
+            );
+            if nic.ipv4().is_some() {
+                assert_ne!(nic.index, 0);
+            }
+            if nic.ipv6.is_some() {
+                assert_ne!(nic.ipv6_index, 0);
+            }
+        } else if cfg!(windows) && std::env::var_os("CI").is_none() {
+            panic!("expected an active physical NIC on Windows");
+        }
     }
 }
