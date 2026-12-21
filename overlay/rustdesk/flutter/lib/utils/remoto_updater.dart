@@ -101,6 +101,13 @@ class RemotoUpdaterController extends GetxController {
 
   bool _promptShownForVersion = false;
   Timer? _idleWatchTimer;
+  String? _lastCheckError;
+
+  String _mirrorLabel(String prefix) {
+    if (prefix.isEmpty) return 'GitHub';
+    final uri = Uri.tryParse(prefix);
+    return (uri != null && uri.host.isNotEmpty) ? uri.host : prefix;
+  }
 
   bool _hasActiveRemoteSession() {
     if (stateGlobal.videoConnCount.value > 0) return true;
@@ -121,10 +128,14 @@ class RemotoUpdaterController extends GetxController {
       statusText.value = '';
     }
     try {
+      _lastCheckError = null;
       final body = await _fetchJsonWithFallback(kRemotoLatestJsonUrl);
       if (body == null) {
         if (!silent) {
-          statusText.value = rt('检查更新失败，请检查网络连接', 'Update check failed. Check your network.');
+          final detail = _lastCheckError;
+          statusText.value = detail == null || detail.isEmpty
+              ? rt('检查更新失败，请检查网络连接', 'Update check failed. Check your network.')
+              : rt('检查更新失败: $detail', 'Update check failed: $detail');
         }
         return null;
       }
@@ -207,20 +218,26 @@ class RemotoUpdaterController extends GetxController {
 
     try {
       bool downloaded = false;
-      String? lastErr;
+      final mirrorErrors = <String>[];
 
       for (final prefix in _kMirrorPrefixes) {
+        final label = _mirrorLabel(prefix);
         final url = prefix.isEmpty ? info.downloadUrl : '$prefix${info.downloadUrl}';
         final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
+        String? mirrorErr;
         try {
           statusText.value = prefix.isEmpty
               ? rt('正在下载更新包...', 'Downloading update package...')
-              : rt('正在通过加速节点下载...', 'Downloading via acceleration mirror...');
+              : rt('正在通过加速节点 ($label) 下载...', 'Downloading via mirror ($label)...');
           final req = await client.getUrl(Uri.parse(url));
           req.headers.set(HttpHeaders.userAgentHeader, 'RemotoControl/$kRemotoAppVersion');
-          final resp = await req.close().timeout(const Duration(seconds: 15));
+          final resp = await req.close().timeout(
+                const Duration(seconds: 15),
+                onTimeout: () => throw TimeoutException('Response header timeout (15s)'),
+              );
           if (resp.statusCode != 200) {
-            lastErr = 'HTTP ${resp.statusCode}';
+            mirrorErr = '[$label] HTTP ${resp.statusCode}';
+            mirrorErrors.add(mirrorErr);
             client.close(force: true);
             continue;
           }
@@ -243,7 +260,7 @@ class RemotoUpdaterController extends GetxController {
                   // PE executable magic: 'M' (0x4D) 'Z' (0x5A). Reject HTML 200 error pages!
                   if (headerBytes[0] != 0x4D || headerBytes[1] != 0x5A) {
                     validPeHeader = false;
-                    lastErr = 'Mirror returned non-PE payload (HTML/error page)';
+                    mirrorErr = '[$label] Non-PE payload (HTML/error page)';
                     break;
                   }
                 }
@@ -255,12 +272,15 @@ class RemotoUpdaterController extends GetxController {
                 final mb = (received / (1024 * 1024)).toStringAsFixed(1);
                 final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
                 statusText.value = rt(
-                  '正在下载 $mb MB / $totalMb MB',
-                  'Downloading $mb MB / $totalMb MB',
+                  '正在下载 $mb MB / $totalMb MB ($label)',
+                  'Downloading $mb MB / $totalMb MB ($label)',
                 );
               } else {
                 final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-                statusText.value = rt('已下载 $mb MB', 'Downloaded $mb MB');
+                statusText.value = rt(
+                  '已下载 $mb MB ($label)',
+                  'Downloaded $mb MB ($label)',
+                );
               }
             }
           } finally {
@@ -269,26 +289,47 @@ class RemotoUpdaterController extends GetxController {
             client.close(force: !validPeHeader);
           }
 
-          if (!validPeHeader || received < _kMinInstallerBytes) {
-            lastErr ??= 'Incomplete download ($received bytes)';
+          if (!validPeHeader) {
+            mirrorErrors.add(mirrorErr ?? '[$label] Invalid PE header');
+            await outFile.delete().catchError((_) => outFile);
+            continue;
+          }
+          if (total > 0 && received < total) {
+            final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+            final totalMb = (total / (1024 * 1024)).toStringAsFixed(1);
+            mirrorErrors.add('[$label] Truncated stream ($mb / $totalMb MB)');
+            await outFile.delete().catchError((_) => outFile);
+            continue;
+          }
+          if (received < _kMinInstallerBytes) {
+            mirrorErrors.add('[$label] Incomplete download ($received bytes)');
             await outFile.delete().catchError((_) => outFile);
             continue;
           }
 
           downloaded = true;
           break;
+        } on TimeoutException catch (e) {
+          mirrorErrors.add('[$label] ${e.message ?? "Download timeout"}');
+          client.close(force: true);
+          await outFile.delete().catchError((_) => outFile);
+        } on HttpException catch (e) {
+          mirrorErrors.add('[$label] HTTP stream error: ${e.message}');
+          client.close(force: true);
+          await outFile.delete().catchError((_) => outFile);
         } catch (e) {
-          lastErr = e.toString();
+          mirrorErrors.add('[$label] $e');
           client.close(force: true);
           await outFile.delete().catchError((_) => outFile);
         }
       }
 
       if (!downloaded || !await outFile.exists()) {
-        statusText.value = rt(
-          '下载失败: ${lastErr ?? "所有镜像均不可用"}',
-          'Download failed: ${lastErr ?? "All mirrors unavailable"}',
-        );
+        final summary = mirrorErrors.isEmpty
+            ? rt('所有镜像均不可用', 'All mirrors unavailable')
+            : mirrorErrors.take(3).join(' | ');
+        debugPrint('RemotoUpdater download failed: ${mirrorErrors.join(' ; ')}');
+        statusText.value = rt('下载失败: $summary', 'Download failed: $summary');
         downloading.value = false;
         return;
       }
@@ -333,30 +374,47 @@ class RemotoUpdaterController extends GetxController {
     if (err.isNotEmpty) {
       statusText.value = rt('启动更新失败: $err', 'Failed to apply update: $err');
       downloading.value = false;
+    } else {
+      statusText.value = rt(
+        '已交由系统服务静默升级，正在重启应用...',
+        'Update handed off to SYSTEM service; restarting...',
+      );
     }
   }
 
   Future<String?> _fetchJsonWithFallback(String rawUrl) async {
+    final errors = <String>[];
     for (final prefix in _kMirrorPrefixes) {
+      final label = _mirrorLabel(prefix);
       final url = prefix.isEmpty ? rawUrl : '$prefix$rawUrl';
       final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
       try {
         final req = await client.getUrl(Uri.parse(url));
         req.headers.set(HttpHeaders.userAgentHeader, 'RemotoControl/$kRemotoAppVersion');
-        final resp = await req.close().timeout(const Duration(seconds: 8));
+        final resp = await req.close().timeout(
+              const Duration(seconds: 8),
+              onTimeout: () => throw TimeoutException('Timeout (8s)'),
+            );
         if (resp.statusCode == 200) {
-          final text = await resp.transform(utf8.decoder).join();
+          final text = await resp
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 8));
           client.close();
           if (text.trim().startsWith('{')) {
             return text;
           }
+          errors.add('[$label] Non-JSON manifest response');
         } else {
+          errors.add('[$label] HTTP ${resp.statusCode}');
           client.close(force: true);
         }
-      } catch (_) {
+      } catch (e) {
+        errors.add('[$label] $e');
         client.close(force: true);
       }
     }
+    _lastCheckError = errors.take(2).join(' | ');
     return null;
   }
 

@@ -91,6 +91,12 @@ mod win {
             inherit_handle: i32,
             process_id: u32,
         ) -> *mut std::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut std::ffi::c_void,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
         fn TerminateProcess(process: *mut std::ffi::c_void, exit_code: u32) -> i32;
         fn GetCurrentProcess() -> *mut std::ffi::c_void;
         fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
@@ -119,6 +125,22 @@ mod win {
     fn utf16_z_to_string(buf: &[u16]) -> String {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..len])
+    }
+
+    fn normalize_win_dir(dir: &std::path::Path) -> String {
+        let raw = dir.to_string_lossy();
+        let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{}", rest)
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            raw.into_owned()
+        };
+        let mut norm = stripped.replace('/', "\\").to_ascii_lowercase();
+        while norm.len() > 3 && norm.ends_with('\\') {
+            norm.pop();
+        }
+        norm
     }
 
     /// Checks via the per-session named mutex `Local\<AppName>_tray` (0.01ms) whether
@@ -323,14 +345,19 @@ mod win {
     }
 
     /// Terminates all sibling RemotoControl processes (main UI, tray, server, cm, multi_window,
-    /// RuntimeBroker_remoto.exe), excluding self (and any active `updater_agent.exe`).
+    /// RuntimeBroker_remoto.exe) running from the same installation directory, excluding self
+    /// and any active `updater_agent*.exe`.
     pub fn terminate_sibling_processes() {
         let my_pid = unsafe { GetCurrentProcessId() };
-        let my_exe_name: Option<String> = PathBuf::from(
-            std::env::current_exe().unwrap_or_default(),
-        )
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase());
+        let Ok(my_exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(my_dir_norm) = my_exe.parent().map(normalize_win_dir) else {
+            return;
+        };
+        let my_exe_name: Option<String> = my_exe
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase());
 
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -359,7 +386,7 @@ mod win {
                             || exe_name == "runtimebroker_remoto.exe"
                             || exe_name == "runtimebroker_rustdesk.exe"
                             || my_exe_name.as_deref() == Some(exe_name.as_str());
-                        if name_match && exe_name != "updater_agent.exe" {
+                        if name_match && !exe_name.starts_with("updater_agent") {
                             let h = OpenProcess(
                                 PROCESS_TERMINATE
                                     | PROCESS_QUERY_LIMITED_INFORMATION
@@ -368,8 +395,31 @@ mod win {
                                 pid,
                             );
                             if !h.is_null() {
-                                let _ = TerminateProcess(h, 0);
-                                handles.push(h);
+                                let mut path_buf = [0u16; 1024];
+                                let mut path_len = path_buf.len() as u32;
+                                let same_dir = if QueryFullProcessImageNameW(
+                                    h,
+                                    0,
+                                    path_buf.as_mut_ptr(),
+                                    &mut path_len,
+                                ) != 0
+                                {
+                                    let full = PathBuf::from(String::from_utf16_lossy(
+                                        &path_buf[..path_len as usize],
+                                    ));
+                                    full.parent()
+                                        .map(normalize_win_dir)
+                                        .as_deref()
+                                        == Some(my_dir_norm.as_str())
+                                } else {
+                                    false
+                                };
+                                if same_dir {
+                                    let _ = TerminateProcess(h, 0);
+                                    handles.push(h);
+                                } else {
+                                    CloseHandle(h);
+                                }
                             }
                         }
                     }

@@ -132,6 +132,28 @@ jobs:
           cd $root
           & "$root\scripts\apply_overlay.ps1" -RootDir $root
 
+      - name: Run Rust unit tests (libs/base & libs/hbb_common)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          Push-Location rustdesk/libs/base
+          try {
+            cargo test --lib
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          Push-Location rustdesk/libs/hbb_common
+          try {
+            cargo test --lib -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --lib --features webrtc split
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
       - name: Setup vcpkg
         uses: lukka/run-vcpkg@v11
         with:
@@ -168,7 +190,23 @@ jobs:
           flutter_rust_bridge_codegen --llvm-path "C:\Program Files\LLVM" --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cd flutter
-          dart analyze --no-fatal-warnings lib/desktop/pages/remoto_uu_shell.dart lib/utils/remoto_updater.dart lib/utils/remoto_i18n.dart lib/desktop/widgets/remote_toolbar.dart
+          $analyzeFiles = @(
+            "lib/main.dart",
+            "lib/common.dart",
+            "lib/consts.dart",
+            "lib/models/model.dart",
+            "lib/models/native_model.dart",
+            "lib/models/server_model.dart",
+            "lib/models/cm_file_model.dart",
+            "lib/desktop/pages/desktop_setting_page.dart",
+            "lib/desktop/pages/desktop_tab_page.dart",
+            "lib/desktop/pages/server_page.dart",
+            "lib/desktop/pages/remoto_uu_shell.dart",
+            "lib/desktop/widgets/remote_toolbar.dart",
+            "lib/utils/remoto_updater.dart",
+            "lib/utils/remoto_i18n.dart"
+          )
+          dart analyze --no-fatal-warnings @analyzeFiles
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build RustDesk + Flutter (Windows x64)

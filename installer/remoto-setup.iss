@@ -46,6 +46,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Dirs]
 Name: "{commonappdata}\RemotoControl"; Permissions: users-modify
 Name: "{commonappdata}\RemotoControl\staging"; Permissions: users-modify
+Name: "{commonappdata}\RemotoControl\trusted_staging"; Permissions: admins-full system-full
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\RemotoControl"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekey

@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/main.dart' show kBootArgs;
 import 'package:flutter_hbb/mobile/widgets/dialog.dart' show showServerSettings;
+import 'package:flutter_hbb/models/cm_file_model.dart';
+import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
@@ -86,6 +90,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   final TextEditingController _allSearchCtrl = TextEditingController();
   final List<_TrustedDevice> _trustedDevices = <_TrustedDevice>[];
   final Map<String, bool> _onlineStates = <String, bool>{};
+  final Map<String, bool> _peerHasSavedPassword = <String, bool>{};
+  final Map<int, DateTime> _controlledSince = <int, DateTime>{};
 
   bool _myDevicesExpanded = true;
   bool _assistExpanded = true;
@@ -94,12 +100,14 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   bool _isMaximized = false;
   bool _closeDialogOpen = false;
   bool _windowHidden = false;
+  bool _deferredStartupUpdateCheck = false;
   bool _isBeingControlled = false;
   bool _privacyCurtainOn = false;
   bool _superScreenOn = false;
   SvcStatus _lastSvcStatus = SvcStatus.connecting;
   Timer? _refreshTimer;
   Timer? _statusTimer;
+  Timer? _controlledClockTimer;
 
   @override
   void initState() {
@@ -124,6 +132,11 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     );
     _recentPeers.addListener(_onPeersChanged);
     _trustedStatusPeers.addListener(_onPeersChanged);
+    gFFI.serverModel.addListener(_onServerModelChanged);
+    _windowHidden = gFFI.serverModel.startedInBackgroundTray ||
+        kBootArgs.contains('--cm-background');
+    _isBeingControlled = _computeIsBeingControlled();
+    _reconcileControlledTimers();
 
     platformFFI.registerEventHandler('callback_query_onlines', 'remoto_uu_shell',
         (evt) async {
@@ -173,6 +186,13 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (_windowHidden) {
+        final autoCheck = bind.mainGetLocalOption(key: 'remoto-auto-update');
+        if (autoCheck != 'N') {
+          _deferredStartupUpdateCheck = true;
+        }
+        return;
+      }
       _probeAllPeersOnline();
       final autoCheck = bind.mainGetLocalOption(key: 'remoto-auto-update');
       if (autoCheck != 'N') {
@@ -218,7 +238,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         stateGlobal.videoConnCount.value = status['video_conn_count'] as int;
       }
       final stopped = bind.mainGetOptionSync(key: kOptionStopService) == 'Y';
-      final controlled = bind.mainHasActiveIncomingSession();
+      final controlled = _computeIsBeingControlled();
       final privacyOn = bind.mainIsPrivacyCurtainActive();
       final superOn = bind.mainIsSuperScreenActive();
       if (mounted &&
@@ -232,8 +252,91 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
           _privacyCurtainOn = privacyOn;
           _superScreenOn = superOn;
         });
+        _reconcileControlledTimers();
       }
     } catch (_) {}
+  }
+
+  bool _computeIsBeingControlled() {
+    if (gFFI.serverModel.clients.any((c) => !c.disconnected)) {
+      return true;
+    }
+    try {
+      return bind.mainHasActiveIncomingSession();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _reconcileControlledTimers() {
+    final now = DateTime.now();
+    final activeClients =
+        gFFI.serverModel.clients.where((c) => !c.disconnected).toList();
+    for (final c in activeClients) {
+      _controlledSince.putIfAbsent(c.id, () => now);
+    }
+    _controlledSince.removeWhere(
+        (id, _) => !gFFI.serverModel.clients.any((c) => c.id == id));
+
+    if (_isBeingControlled && !_windowHidden && mounted) {
+      _controlledClockTimer ??=
+          Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted && _isBeingControlled && !_windowHidden) {
+          setState(() {});
+        }
+      });
+    } else {
+      _controlledClockTimer?.cancel();
+      _controlledClockTimer = null;
+    }
+  }
+
+  void _onServerModelChanged() {
+    if (!mounted) return;
+    final controlled = _computeIsBeingControlled();
+    if (gFFI.serverModel.clients.any((c) => !c.authorized && !c.disconnected)) {
+      _windowHidden = false;
+    } else if (gFFI.serverModel.clients.isEmpty &&
+        gFFI.serverModel.canAutoHideMainWindowToTray) {
+      Future.delayed(
+          const Duration(milliseconds: 120), _syncWindowVisibilityFromNative);
+    }
+    setState(() {
+      _isBeingControlled = controlled;
+    });
+    _reconcileControlledTimers();
+  }
+
+  Future<void> _syncWindowVisibilityFromNative() async {
+    try {
+      final visible = await windowManager.isVisible();
+      if (!mounted) return;
+      final hidden = !visible;
+      if (_windowHidden != hidden) {
+        setState(() => _windowHidden = hidden);
+        _reconcileControlledTimers();
+      }
+    } catch (_) {}
+  }
+
+  void _runDeferredStartupUpdateCheckIfReady() {
+    if (!mounted || !_deferredStartupUpdateCheck || _windowHidden) return;
+    if (gFFI.serverModel.clients.any((c) => !c.authorized && !c.disconnected)) {
+      return;
+    }
+    _deferredStartupUpdateCheck = false;
+    final autoCheck = bind.mainGetLocalOption(key: 'remoto-auto-update');
+    if (autoCheck != 'N') {
+      RemotoUpdaterController.instance.checkAndPromptOnStartup(context);
+    }
+  }
+
+  String _formatControlledDuration(Duration d) {
+    final total = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final h = (total ~/ 3600).toString().padLeft(2, '0');
+    final m = ((total % 3600) ~/ 60).toString().padLeft(2, '0');
+    final s = (total % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
   }
 
   Future<void> _syncMaximizedState() async {
@@ -265,17 +368,34 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   @override
   void onWindowRestore() {
     _windowHidden = false;
+    _reconcileControlledTimers();
     _pollServiceAndId();
     _probeAllPeersOnline();
+    _runDeferredStartupUpdateCheckIfReady();
+    final selected = _shell.selectedPeerId.value;
+    if (selected.isNotEmpty) {
+      _refreshPeerHasPassword(selected);
+    }
   }
 
   @override
   void onWindowFocus() {
     if (_windowHidden) {
       _windowHidden = false;
+      _reconcileControlledTimers();
       _pollServiceAndId();
       _probeAllPeersOnline();
     }
+    _runDeferredStartupUpdateCheckIfReady();
+    final selected = _shell.selectedPeerId.value;
+    if (selected.isNotEmpty) {
+      _refreshPeerHasPassword(selected);
+    }
+  }
+
+  @override
+  void onWindowMinimize() {
+    _syncWindowVisibilityFromNative();
   }
 
   @override
@@ -489,6 +609,9 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
         await bind.mainSetLocalOption(key: _kTrustedDevicesKey, value: sanitized);
       }
       await bind.mainStoreFav(favs: parsed.map((e) => e.id).toList());
+      for (final d in parsed) {
+        _refreshPeerHasPassword(d.id);
+      }
     } catch (_) {}
     bind.mainLoadRecentPeers();
     bind.mainLoadFavPeers();
@@ -512,8 +635,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
   void dispose() {
     _statusTimer?.cancel();
     _refreshTimer?.cancel();
+    _controlledClockTimer?.cancel();
     platformFFI.unregisterEventHandler('callback_query_onlines', 'remoto_uu_shell');
     windowManager.removeListener(this);
+    gFFI.serverModel.removeListener(_onServerModelChanged);
     _recentPeers.removeListener(_onPeersChanged);
     _trustedStatusPeers.removeListener(_onPeersChanged);
     _recentPeers.dispose();
@@ -521,6 +646,41 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     _partnerIdCtrl.dispose();
     _allSearchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshPeerHasPassword(String id) async {
+    final clean = id.replaceAll(' ', '').trim();
+    if (clean.isEmpty) return;
+    try {
+      final hasPwd = await bind.mainPeerHasPassword(id: clean);
+      if (mounted && _peerHasSavedPassword[clean] != hasPwd) {
+        setState(() => _peerHasSavedPassword[clean] = hasPwd);
+      } else {
+        _peerHasSavedPassword[clean] = hasPwd;
+      }
+    } catch (_) {}
+  }
+
+  bool _hasSavedPassword(String id) {
+    final clean = id.replaceAll(' ', '').trim();
+    if (clean.isEmpty) return false;
+    if (_peerHasSavedPassword[clean] == true) return true;
+    try {
+      if (bind.mainGetPeerOptionSync(id: clean, key: 'password').trim().isNotEmpty) {
+        return true;
+      }
+    } catch (_) {}
+    for (final p in _trustedStatusPeers.peers) {
+      if (p.id == clean && (p.hash.isNotEmpty || p.password.isNotEmpty)) {
+        return true;
+      }
+    }
+    for (final p in _recentPeers.peers) {
+      if (p.id == clean && (p.hash.isNotEmpty || p.password.isNotEmpty)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool _isTrusted(String id) {
@@ -591,18 +751,26 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
     bool isFileTransfer = false,
     bool isTerminal = false,
   }) {
-    if (_isBeingControlled || bind.mainHasActiveIncomingSession()) {
+    if (_isBeingControlled || _computeIsBeingControlled()) {
       _toast(rt(
         '本机正在被远程控制，已禁止发起套娃外连',
         'Outgoing connections are blocked while this device is being controlled.',
       ));
       return;
     }
+    String? optPwd;
+    try {
+      final raw = bind.mainGetPeerOptionSync(id: device.id, key: 'password').trim();
+      if (raw.isNotEmpty) {
+        optPwd = raw;
+      }
+    } catch (_) {}
     connect(
       context,
       device.id,
       isFileTransfer: isFileTransfer,
       isTerminal: isTerminal,
+      password: optPwd,
     );
   }
 
@@ -697,6 +865,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
             id: cleanId, key: 'password', value: pwdCtrl.text);
       }
       await _saveTrustedDevices();
+      await _refreshPeerHasPassword(cleanId);
       _toast(isEdit
           ? rt('已更新信任设备（密码已加密保存）', 'Trusted device updated (password encrypted)')
           : rt('已信任并永久添加到「我的设备」（免确认直连）',
@@ -1242,7 +1411,10 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                         ],
                       ),
                       label: _trustedDisplayName(device),
-                      onTap: () => _shell.openDevice(device.id),
+                      onTap: () {
+                        _shell.openDevice(device.id);
+                        _refreshPeerHasPassword(device.id);
+                      },
                     );
                   }),
                 Obx(() => _SidebarNavItem(
@@ -1408,7 +1580,7 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  bind.mainGetPeerOptionSync(id: device.id, key: 'password').isNotEmpty
+                  _hasSavedPassword(device.id)
                       ? rt('已信任 · 免密直连', 'Trusted · Direct')
                       : rt('已信任设备', 'Trusted Device'),
                   style: const TextStyle(
@@ -2141,7 +2313,15 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                             onChanged: (_) => setState(() {}),
                             onSubmitted: (v) {
                               final id = v.replaceAll(' ', '').trim();
-                              if (id.isNotEmpty) connect(context, id);
+                              if (id.isEmpty) return;
+                              if (_computeIsBeingControlled()) {
+                                _toast(rt(
+                                  '本机正在被远程控制，已禁止发起套娃外连',
+                                  'Outgoing connections are blocked while this device is being controlled.',
+                                ));
+                                return;
+                              }
+                              connect(context, id);
                             },
                             style: const TextStyle(fontSize: 14),
                             decoration: InputDecoration(
@@ -2163,7 +2343,15 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
                                 ? () {
                                     final id =
                                         _partnerIdCtrl.text.replaceAll(' ', '').trim();
-                                    if (id.isNotEmpty) connect(context, id);
+                                    if (id.isEmpty) return;
+                                    if (_computeIsBeingControlled()) {
+                                      _toast(rt(
+                                        '本机正在被远程控制，已禁止发起套娃外连',
+                                        'Outgoing connections are blocked while this device is being controlled.',
+                                      ));
+                                      return;
+                                    }
+                                    connect(context, id);
                                   }
                                 : null,
                             style: ElevatedButton.styleFrom(
@@ -2756,7 +2944,8 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
               dividerColor: dividerColor,
               icon: Icons.content_paste_outlined,
               title: rt('被远程协助时允许同步剪贴板', 'Allow Clipboard Sync'),
-              subtitle: '开启后，主控端与被控端可共享文字剪贴板内容',
+              subtitle: rt('开启后，主控端与被控端可共享文字剪贴板内容',
+                  'Allow sharing clipboard content between controller and host'),
               trailing: Switch(
                 value: allowClipboard,
                 activeColor: Colors.white,
@@ -2952,96 +3141,889 @@ class _RemotoMainShellState extends State<RemotoMainShell> with WindowListener {
 
   Widget _buildControlledLockedView(
       BuildContext context, bool isDark, Color dividerColor) {
+    final now = DateTime.now();
+    final clients = gFFI.serverModel.clients;
+    final activeClients = clients.where((c) => !c.disconnected).toList();
+    for (final c in activeClients) {
+      _controlledSince.putIfAbsent(c.id, () => now);
+    }
+    DateTime? earliest;
+    for (final c in activeClients) {
+      final t = _controlledSince[c.id];
+      if (t != null && (earliest == null || t.isBefore(earliest))) {
+        earliest = t;
+      }
+    }
+    final totalElapsed =
+        earliest != null ? now.difference(earliest) : Duration.zero;
+
+    final bg = isDark ? const Color(0xFF14161B) : const Color(0xFFF3F5F8);
+    final cardBg = isDark ? const Color(0xFF1B1E26) : Colors.white;
     final titleColor = isDark ? const Color(0xFFEEF1F6) : const Color(0xFF1D2129);
     final subColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-    return Center(
-      child: Container(
-        width: 480,
-        padding: const EdgeInsets.all(28),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1B1E26) : const Color(0xFFF8FAFC),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: dividerColor),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: const Color(0xFF22C55E).withOpacity(0.14),
-                shape: BoxShape.circle,
+    final canModifyPerm = bind.mainGetBuildinOption(
+            key: kOptionEnablePermChangeInAcceptWindow) !=
+        'N';
+    final showAccept = gFFI.serverModel.approveMode != 'password';
+
+    return Container(
+      color: bg,
+      child: Column(
+        children: [
+          // UU-style Blue Controlled Hero Banner
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(28, 22, 28, 20),
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF2B7BFF), Color(0xFF1D63EB)],
               ),
-              child: const Icon(Icons.cast_connected_rounded,
-                  color: Color(0xFF22C55E), size: 28),
             ),
-            const SizedBox(height: 16),
-            Text(
-              rt('本机正在被远程控制中', 'This Device Is Under Remote Control'),
-              style: TextStyle(
-                  fontSize: 20, fontWeight: FontWeight.w700, color: titleColor),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              rt('为防止远程套娃，主窗口已自动锁定并暂停发起对外连接；远控断开后将自动恢复正常界面。',
-                  'Outgoing connections are locked to prevent remote nesting. Normal UI restores automatically when disconnected.'),
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: subColor, height: 1.5),
-            ),
-            const SizedBox(height: 22),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF14161B) : Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: dividerColor),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.visibility_off_outlined,
-                      color: Color(0xFF2B73FF), size: 20),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(rt('防窥模式', 'Privacy Mode'),
+            child: Stack(
+              children: [
+                Positioned(
+                  right: 110,
+                  top: -14,
+                  child: Icon(
+                    Icons.cast_connected_rounded,
+                    size: 96,
+                    color: Colors.white.withOpacity(0.10),
+                  ),
+                ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              Text(
+                                rt('本机被控中', 'Being Controlled'),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Text(
+                                _formatControlledDuration(totalElapsed),
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            activeClients.isEmpty
+                                ? rt(
+                                    '正在同步远控会话状态，已锁定对外发起连接以防止套娃',
+                                    'Syncing remote session; outgoing connections are locked to prevent nesting',
+                                  )
+                                : rt(
+                                    '当前有 ${activeClients.length} 台设备正在控制此电脑 · 已锁定对外发起连接',
+                                    '${activeClients.length} device(s) controlling this PC · Outgoing connections locked',
+                                  ),
                             style: TextStyle(
+                              color: Colors.white.withOpacity(0.92),
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (activeClients.isNotEmpty) ...[
+                      const SizedBox(width: 16),
+                      SizedBox(
+                        height: 36,
+                        child: ElevatedButton.icon(
+                          onPressed: () async {
+                            await gFFI.serverModel.closeAll(byOperator: true);
+                          },
+                          icon: const Icon(Icons.link_off_rounded, size: 16),
+                          label: Text(
+                            rt('断开所有远控', 'Disconnect All'),
+                            style: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w500),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF1D2129),
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          // Body: Quick Controls + Connected Controllers + Live File Transfers
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(26, 18, 26, 22),
+              children: [
+                // Quick Local Controls Card (Privacy Mode + Super-Screen restore)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: dividerColor),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.visibility_off_outlined,
+                          color: Color(0xFF2B73FF), size: 20),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              rt('防窥模式', 'Privacy Mode'),
+                              style: TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w600,
-                                color: titleColor)),
-                        Text(rt('本地按 Ctrl + Alt + P 随时紧急退出',
-                                'Press Ctrl + Alt + P locally to exit anytime'),
-                            style: TextStyle(fontSize: 11.5, color: subColor)),
+                                color: titleColor,
+                              ),
+                            ),
+                            Text(
+                              rt('本地按 Ctrl + Alt + P 随时紧急退出',
+                                  'Press Ctrl + Alt + P locally to exit anytime'),
+                              style: TextStyle(fontSize: 11.5, color: subColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_superScreenOn) ...[
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            bind.mainSetSuperScreen(on: false);
+                            setState(() => _superScreenOn = false);
+                          },
+                          icon: const Icon(Icons.desktop_windows_outlined, size: 15),
+                          label: Text(
+                            rt('恢复多屏拓扑', 'Restore Monitors'),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: titleColor,
+                            side: BorderSide(color: dividerColor),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8)),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Switch(
+                        value: _privacyCurtainOn,
+                        activeColor: Colors.white,
+                        activeTrackColor: const Color(0xFF2B73FF),
+                        onChanged: (v) {
+                          final ok = bind.mainSetPrivacyCurtain(on: v);
+                          if (v && !ok) {
+                            setState(() => _privacyCurtainOn = false);
+                            _toast(rt(
+                              '防窥模式开启失败：系统不支持或屏幕保护未生效',
+                              'Failed to enable Privacy Mode: display protection unavailable',
+                            ));
+                            return;
+                          }
+                          setState(() => _privacyCurtainOn = v);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Text(
+                      rt('控制端设备', 'Connected Controllers'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: subColor,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2B73FF).withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '${clients.length}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF2B73FF),
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: () => gFFI.serverModel.updateClientState(),
+                      icon: Icon(Icons.refresh_rounded, size: 15, color: subColor),
+                      label: Text(
+                        rt('刷新状态', 'Refresh'),
+                        style: TextStyle(fontSize: 12, color: subColor),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (clients.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: dividerColor),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF22C55E).withOpacity(0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: const Icon(Icons.sync_rounded,
+                              color: Color(0xFF22C55E), size: 20),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Text(
+                            rt(
+                              '检测到活跃的远控传入会话，正在同步控制端详情...',
+                              'Active incoming remote session detected, syncing peer details...',
+                            ),
+                            style: TextStyle(fontSize: 13, color: subColor),
+                          ),
+                        ),
                       ],
                     ),
+                  )
+                else
+                  for (final client in clients)
+                    _buildControlledClientCard(
+                      client: client,
+                      now: now,
+                      isDark: isDark,
+                      cardBg: cardBg,
+                      dividerColor: dividerColor,
+                      titleColor: titleColor,
+                      subColor: subColor,
+                      showAccept: showAccept,
+                      canModifyPerm: canModifyPerm,
+                    ),
+                const SizedBox(height: 12),
+                _buildControlledFileTransferSection(
+                  isDark: isDark,
+                  cardBg: cardBg,
+                  dividerColor: dividerColor,
+                  titleColor: titleColor,
+                  subColor: subColor,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControlledClientCard({
+    required Client client,
+    required DateTime now,
+    required bool isDark,
+    required Color cardBg,
+    required Color dividerColor,
+    required Color titleColor,
+    required Color subColor,
+    required bool showAccept,
+    required bool canModifyPerm,
+  }) {
+    final start = _controlledSince[client.id] ?? now;
+    final elapsed = now.difference(start);
+    final modeLabel = client.isFileTransfer
+        ? rt('文件传输', 'File Transfer')
+        : (client.isTerminal
+            ? rt('终端', 'Terminal')
+            : (client.isViewCamera
+                ? rt('查看摄像头', 'View Camera')
+                : (client.portForward.isNotEmpty
+                    ? rt('端口转发', 'Port Forward')
+                    : rt('远程控制', 'Remote Control'))));
+    final displayName = client.name.trim().isNotEmpty
+        ? client.name.trim()
+        : (client.peerId.isNotEmpty
+            ? _formatId(client.peerId)
+            : rt('远控设备 #${client.id}', 'Controller #${client.id}'));
+    final showPeerIdSub = client.name.trim().isNotEmpty &&
+        client.peerId.isNotEmpty &&
+        client.name.trim() != client.peerId;
+
+    final Color statusColor;
+    final String statusText;
+    if (client.disconnected) {
+      statusColor = const Color(0xFF9CA3AF);
+      statusText = rt('已断开', 'Disconnected');
+    } else if (!client.authorized) {
+      statusColor = const Color(0xFFF59E0B);
+      statusText = rt('等待确认', 'Pending Approval');
+    } else {
+      statusColor = const Color(0xFF22C55E);
+      statusText = rt('已连接', 'Connected');
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: !client.authorized && !client.disconnected
+              ? const Color(0xFFF59E0B).withOpacity(0.55)
+              : dividerColor,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: client.disconnected
+                      ? const Color(0xFFA9B1BC)
+                      : (!client.authorized
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFF2B73FF)),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: Icon(
+                  client.isFileTransfer
+                      ? Icons.drive_file_move_outlined
+                      : (client.isTerminal
+                          ? Icons.terminal_rounded
+                          : Icons.desktop_windows_rounded),
+                  color: Colors.white,
+                  size: 19,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            displayName,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: titleColor,
+                            ),
+                          ),
+                        ),
+                        if (showPeerIdSub) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            '(${_formatId(client.peerId)})',
+                            style: TextStyle(fontSize: 12, color: subColor),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: statusColor.withOpacity(0.12),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            statusText,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: statusColor,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: dividerColor),
+                          ),
+                          child: Text(
+                            modeLabel,
+                            style: TextStyle(fontSize: 11, color: subColor),
+                          ),
+                        ),
+                        if (!client.disconnected)
+                          Text(
+                            rt(
+                              '连接时长 ${_formatControlledDuration(elapsed)}',
+                              'Duration ${_formatControlledDuration(elapsed)}',
+                            ),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: subColor,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              if (!client.authorized && !client.disconnected) ...[
+                if (showAccept) ...[
+                  SizedBox(
+                    height: 32,
+                    child: ElevatedButton(
+                      onPressed: () {
+                        gFFI.cmFileModel.updateCurrentClientId(client.id);
+                        gFFI.serverModel.sendLoginResponse(client, true);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF2B73FF),
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(7)),
+                      ),
+                      child: Text(rt('接受', 'Accept'),
+                          style: const TextStyle(fontSize: 12.5)),
+                    ),
                   ),
-                  Switch(
-                    value: _privacyCurtainOn,
-                    activeColor: Colors.white,
-                    activeTrackColor: const Color(0xFF2B73FF),
-                    onChanged: (v) {
-                      bind.mainSetPrivacyCurtain(on: v);
-                      setState(() => _privacyCurtainOn = v);
-                    },
-                  ),
+                  const SizedBox(width: 8),
                 ],
+                SizedBox(
+                  height: 32,
+                  child: OutlinedButton(
+                    onPressed: () =>
+                        gFFI.serverModel.sendLoginResponse(client, false),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFEF4444),
+                      side: BorderSide(
+                          color: const Color(0xFFEF4444).withOpacity(0.45)),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7)),
+                    ),
+                    child: Text(rt('拒绝', 'Reject'),
+                        style: const TextStyle(fontSize: 12.5)),
+                  ),
+                ),
+              ] else if (!client.disconnected)
+                SizedBox(
+                  height: 32,
+                  child: OutlinedButton(
+                    onPressed: () =>
+                        bind.cmCloseConnection(connId: client.id),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFFEF4444),
+                      side: BorderSide(
+                          color: const Color(0xFFEF4444).withOpacity(0.45)),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7)),
+                    ),
+                    child: Text(rt('断开远控', 'Disconnect'),
+                        style: const TextStyle(fontSize: 12.5)),
+                  ),
+                )
+              else
+                SizedBox(
+                  height: 32,
+                  child: OutlinedButton(
+                    onPressed: () =>
+                        bind.cmRemoveDisconnectedConnection(connId: client.id),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: titleColor,
+                      side: BorderSide(color: dividerColor),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(7)),
+                    ),
+                    child: Text(rt('关闭', 'Close'),
+                        style: const TextStyle(fontSize: 12.5)),
+                  ),
+                ),
+            ],
+          ),
+          if (client.authorized &&
+              !client.disconnected &&
+              client.type_() == ClientType.remote) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                _buildPermToggleChip(
+                  icon: Icons.keyboard_outlined,
+                  label: rt('键鼠控制', 'Input'),
+                  enabled: client.keyboard,
+                  canModify: canModifyPerm,
+                  isDark: isDark,
+                  dividerColor: dividerColor,
+                  onTap: () {
+                    final next = !client.keyboard;
+                    bind.cmSwitchPermission(
+                        connId: client.id, name: 'keyboard', enabled: next);
+                    setState(() => client.keyboard = next);
+                  },
+                ),
+                _buildPermToggleChip(
+                  icon: Icons.content_paste_outlined,
+                  label: rt('剪贴板', 'Clipboard'),
+                  enabled: client.clipboard,
+                  canModify: canModifyPerm,
+                  isDark: isDark,
+                  dividerColor: dividerColor,
+                  onTap: () {
+                    final next = !client.clipboard;
+                    bind.cmSwitchPermission(
+                        connId: client.id, name: 'clipboard', enabled: next);
+                    setState(() => client.clipboard = next);
+                  },
+                ),
+                _buildPermToggleChip(
+                  icon: Icons.volume_up_outlined,
+                  label: rt('音频', 'Audio'),
+                  enabled: client.audio,
+                  canModify: canModifyPerm,
+                  isDark: isDark,
+                  dividerColor: dividerColor,
+                  onTap: () {
+                    final next = !client.audio;
+                    bind.cmSwitchPermission(
+                        connId: client.id, name: 'audio', enabled: next);
+                    setState(() => client.audio = next);
+                  },
+                ),
+                _buildPermToggleChip(
+                  icon: Icons.drive_file_move_outlined,
+                  label: rt('文件传输', 'File'),
+                  enabled: client.file,
+                  canModify: canModifyPerm,
+                  isDark: isDark,
+                  dividerColor: dividerColor,
+                  onTap: () {
+                    final next = !client.file;
+                    bind.cmSwitchPermission(
+                        connId: client.id, name: 'file', enabled: next);
+                    setState(() => client.file = next);
+                  },
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPermToggleChip({
+    required IconData icon,
+    required String label,
+    required bool enabled,
+    required bool canModify,
+    required bool isDark,
+    required Color dividerColor,
+    required VoidCallback onTap,
+  }) {
+    final activeBg = const Color(0xFF2B73FF).withOpacity(0.12);
+    final fg = enabled
+        ? const Color(0xFF2B73FF)
+        : (isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280));
+    return InkWell(
+      onTap: canModify ? onTap : null,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: enabled ? activeBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: enabled
+                ? const Color(0xFF2B73FF).withOpacity(0.45)
+                : dividerColor,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: fg),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: enabled ? FontWeight.w600 : FontWeight.w400,
+                color: fg,
               ),
             ),
-            if (_superScreenOn) ...[
-              const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: () {
-                  bind.mainSetSuperScreen(on: false);
-                  setState(() => _superScreenOn = false);
-                },
-                icon: const Icon(Icons.desktop_windows_outlined, size: 16),
-                label: Text(rt('立即恢复原多屏拓扑', 'Restore Multi-Monitor Layout')),
-              ),
-            ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildControlledFileTransferSection({
+    required bool isDark,
+    required Color cardBg,
+    required Color dividerColor,
+    required Color titleColor,
+    required Color subColor,
+  }) {
+    return Obx(() {
+      final jobs = <CmFileLog>[];
+      final seenKeys = <String>{};
+      // Always touch currentJobTable so GetX tracks at least one Rx observable.
+      for (final item in gFFI.cmFileModel.currentJobTable) {
+        final key = '${item.id}_${item.action}_${item.fileName}';
+        if (seenKeys.add(key)) jobs.add(item);
+      }
+      for (final client in gFFI.serverModel.clients) {
+        final table = gFFI.cmFileModel.jobTableForClient(client.id);
+        if (table == null) continue;
+        for (final item in table) {
+          final key = '${item.id}_${item.action}_${item.fileName}';
+          if (seenKeys.add(key)) jobs.add(item);
+        }
+      }
+
+      if (jobs.isEmpty) {
+        return const SizedBox.shrink();
+      }
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                rt('文件传输动态', 'File Transfer Activity'),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: subColor,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2B73FF).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '${jobs.length}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF2B73FF),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          for (final item in jobs.reversed.take(20))
+            _buildFileTransferLogRow(
+              item: item,
+              isDark: isDark,
+              cardBg: cardBg,
+              dividerColor: dividerColor,
+              titleColor: titleColor,
+              subColor: subColor,
+            ),
+        ],
+      );
+    });
+  }
+
+  Widget _buildFileTransferLogRow({
+    required CmFileLog item,
+    required bool isDark,
+    required Color cardBg,
+    required Color dividerColor,
+    required Color titleColor,
+    required Color subColor,
+  }) {
+    final IconData icon;
+    final String actionLabel;
+    switch (item.action) {
+      case CmFileAction.remoteToLocal:
+        icon = Icons.arrow_downward_rounded;
+        actionLabel = rt('接收', 'Receive');
+        break;
+      case CmFileAction.localToRemote:
+        icon = Icons.arrow_upward_rounded;
+        actionLabel = rt('发送', 'Send');
+        break;
+      case CmFileAction.remove:
+        icon = Icons.delete_outline_rounded;
+        actionLabel = rt('删除', 'Delete');
+        break;
+      case CmFileAction.createDir:
+        icon = Icons.create_new_folder_outlined;
+        actionLabel = rt('新建文件夹', 'New Folder');
+        break;
+      case CmFileAction.rename:
+        icon = Icons.drive_file_rename_outline_rounded;
+        actionLabel = rt('重命名', 'Rename');
+        break;
+      case CmFileAction.none:
+        icon = Icons.insert_drive_file_outlined;
+        actionLabel = rt('文件', 'File');
+        break;
+    }
+
+    final double? progress = (item.isTransfer() && item.totalSize > 0)
+        ? (item.finishedSize / item.totalSize).clamp(0.0, 1.0)
+        : null;
+    final isInProgress = item.state == JobState.inProgress;
+    final isError = item.state == JobState.error;
+    final String statusText;
+    if (isInProgress && progress != null) {
+      final pct = (progress * 100).toStringAsFixed(0);
+      final speed = item.speed > 0
+          ? ' · ${readableFileSize(item.speed)}/s'
+          : '';
+      statusText =
+          '$pct% (${readableFileSize(item.finishedSize.toDouble())} / ${readableFileSize(item.totalSize.toDouble())})$speed';
+    } else if (item.state == JobState.done && item.err == 'skipped') {
+      statusText = rt('已跳过', 'Skipped');
+    } else if (item.state == JobState.done) {
+      statusText = item.totalSize > 0
+          ? rt('已完成 · ${readableFileSize(item.totalSize.toDouble())}',
+              'Done · ${readableFileSize(item.totalSize.toDouble())}')
+          : rt('已完成', 'Done');
+    } else if (isError) {
+      statusText = item.err.isNotEmpty
+          ? rt('失败: ${item.err}', 'Error: ${item.err}')
+          : rt('传输失败', 'Failed');
+    } else {
+      statusText = rt('等待中', 'Pending');
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: dividerColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: (isError
+                          ? const Color(0xFFEF4444)
+                          : const Color(0xFF2B73FF))
+                      .withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(
+                  icon,
+                  size: 16,
+                  color: isError
+                      ? const Color(0xFFEF4444)
+                      : const Color(0xFF2B73FF),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.fileName,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: titleColor,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '$actionLabel · $statusText',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isError ? const Color(0xFFEF4444) : subColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (isInProgress && progress != null) ...[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 5,
+                backgroundColor:
+                    isDark ? const Color(0xFF262B36) : const Color(0xFFE8ECF2),
+                valueColor:
+                    const AlwaysStoppedAnimation<Color>(Color(0xFF2B73FF)),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

@@ -176,26 +176,52 @@ mod win {
     pub fn write_snapshot_to_disk(bytes: &[u8]) {
         let path = topology_backup_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                log::warn!("Failed to create topology backup dir {:?}: {e}", parent);
+                return;
+            }
         }
         let tmp = path.with_extension("bin.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Err(e) = std::fs::write(&tmp, bytes) {
+            log::warn!("Failed to write topology backup temp file {:?}: {e}", tmp);
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            log::warn!(
+                "Failed to finalize topology backup file {:?} -> {:?}: {e}",
+                tmp,
+                path
+            );
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
     pub fn clear_snapshot_on_disk() {
-        let _ = std::fs::remove_file(topology_backup_path());
+        let path = topology_backup_path();
+        if let Err(e) = std::fs::remove_file(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("Failed to remove topology backup {:?}: {e}", path);
+            }
+        }
     }
 
-    /// Restores display topology from an on-disk snapshot (used by SYSTEM service self-healing
-    /// on crash recovery or service startup, and on session disconnect).
+    /// Restores display topology from an on-disk snapshot (used by Session 1+ `--server`
+    /// on crash recovery / startup, and on session disconnect).
     pub fn restore_from_disk_snapshot() -> bool {
         let path = topology_backup_path();
-        let Ok(bytes) = std::fs::read(&path) else {
-            return false;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(e) => {
+                log::warn!("Failed to read topology backup {:?}: {e}", path);
+                return false;
+            }
         };
         let Some((paths, modes)) = decode_snapshot(&bytes) else {
+            log::error!(
+                "Corrupt display topology snapshot at {:?}; removing invalid backup",
+                path
+            );
             clear_snapshot_on_disk();
             return false;
         };
@@ -208,13 +234,36 @@ mod win {
                 SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
             )
         };
-        clear_snapshot_on_disk();
-        SUPER_SCREEN_ACTIVE.store(false, Ordering::SeqCst);
-        if let Ok(mut g) = saved_slot().lock() {
-            *g = None;
+        if res == ERROR_SUCCESS {
+            clear_snapshot_on_disk();
+            SUPER_SCREEN_ACTIVE.store(false, Ordering::SeqCst);
+            if let Ok(mut g) = saved_slot().lock() {
+                *g = None;
+            }
+            std::thread::spawn(|| {
+                if let Ok(rt) = hbb_common::tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    let res = rt.block_on(async {
+                        let mut conn = crate::ipc::connect_service(1000).await?;
+                        conn.send(&crate::ipc::Data::ClearDisplayTopologySnapshot)
+                            .await
+                    });
+                    if let Err(e) = res {
+                        log::warn!("Failed to clear service topology snapshot via IPC: {e}");
+                    }
+                }
+            });
+            log::info!("Restored multi-monitor topology from disk snapshot (rc={res})");
+            true
+        } else {
+            log::error!(
+                "SetDisplayConfig restore from disk snapshot failed (rc={res}); keeping {:?} intact",
+                path
+            );
+            false
         }
-        log::info!("Restored multi-monitor topology from disk snapshot (rc={res})");
-        res == ERROR_SUCCESS
     }
 
     /// Returns number of active physical display paths.
@@ -274,23 +323,6 @@ mod win {
                 *g = Some(snap.clone());
             }
 
-            // Notify SYSTEM service asynchronously to persist the backup as well.
-            let snap_for_svc = snap;
-            std::thread::spawn(move || {
-                if let Ok(rt) = hbb_common::tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    let _ = rt.block_on(async {
-                        if let Ok(mut conn) = crate::ipc::connect_service(1500).await {
-                            let _ = conn
-                                .send(&crate::ipc::Data::SaveDisplayTopologySnapshot(snap_for_svc))
-                                .await;
-                        }
-                    });
-                }
-            });
-
             // Locate primary display (sourceMode position == (0, 0))
             let primary_idx = paths
                 .iter()
@@ -311,9 +343,41 @@ mod win {
                 SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
             );
             if res != ERROR_SUCCESS {
+                // Roll back both in-memory saved display config and on-disk backup on apply failure.
+                if let Ok(mut g) = saved_slot().lock() {
+                    *g = None;
+                }
+                SUPER_SCREEN_ACTIVE.store(false, Ordering::SeqCst);
                 clear_snapshot_on_disk();
+                log::error!("SetDisplayConfig(single) failed: {res}; rolled back snapshot");
                 return Err(format!("SetDisplayConfig(single) failed: {res}"));
             }
+
+            // Notify SYSTEM service asynchronously to persist the backup after successful apply.
+            let snap_for_svc = snap;
+            std::thread::spawn(move || {
+                match hbb_common::tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => {
+                        let res = rt.block_on(async {
+                            let mut conn = crate::ipc::connect_service(1500).await?;
+                            conn.send(&crate::ipc::Data::SaveDisplayTopologySnapshot(snap_for_svc))
+                                .await
+                        });
+                        if let Err(e) = res {
+                            log::warn!(
+                                "Failed to persist display topology snapshot to service via IPC: {e}"
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("Failed to build tokio runtime for topology snapshot IPC: {e}");
+                    }
+                }
+            });
+
             SUPER_SCREEN_ACTIVE.store(true, Ordering::SeqCst);
             log::info!("UU Super-Screen enabled: collapsed {} displays to primary", paths.len());
             Ok(true)
@@ -333,23 +397,48 @@ mod win {
                         SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
                     )
                 };
-                log::info!("UU Super-Screen restored from memory snapshot (rc={res})");
-            }
-            clear_snapshot_on_disk();
-            SUPER_SCREEN_ACTIVE.store(false, Ordering::SeqCst);
-            std::thread::spawn(|| {
-                if let Ok(rt) = hbb_common::tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    let _ = rt.block_on(async {
-                        if let Ok(mut conn) = crate::ipc::connect_service(1000).await {
-                            let _ = conn.send(&crate::ipc::Data::ClearDisplayTopologySnapshot).await;
+                if res == ERROR_SUCCESS {
+                    clear_snapshot_on_disk();
+                    SUPER_SCREEN_ACTIVE.store(false, Ordering::SeqCst);
+                    log::info!("UU Super-Screen restored from memory snapshot (rc={res})");
+                    std::thread::spawn(|| {
+                        match hbb_common::tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            Ok(rt) => {
+                                let res = rt.block_on(async {
+                                    let mut conn = crate::ipc::connect_service(1000).await?;
+                                    conn.send(&crate::ipc::Data::ClearDisplayTopologySnapshot)
+                                        .await
+                                });
+                                if let Err(e) = res {
+                                    log::warn!(
+                                        "Failed to clear display topology snapshot via service IPC: {e}"
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!(
+                                    "Failed to build tokio runtime for clear-topology IPC: {e}"
+                                );
+                            }
                         }
                     });
+                } else {
+                    log::error!(
+                        "UU Super-Screen SetDisplayConfig restore from memory snapshot failed (rc={res}); rolling back SAVED_DISPLAY_CONFIG"
+                    );
+                    if let Ok(mut g) = saved_slot().lock() {
+                        if g.is_none() {
+                            *g = Some(bytes);
+                        }
+                    }
                 }
-            });
-            return;
+                return;
+            } else {
+                log::error!("In-memory display topology snapshot failed decode; falling back to disk snapshot");
+            }
         }
         if topology_backup_path().exists() {
             let _ = restore_from_disk_snapshot();

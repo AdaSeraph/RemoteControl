@@ -90,8 +90,18 @@ sysctl -p /etc/sysctl.d/99-remoto-udp.conf >/dev/null 2>&1 || true
 
 LEGACY_FLAG=""
 if [[ "${ALLOW_LEGACY_KEY}" == "true" ]]; then
-  LEGACY_FLAG="--allow-legacy-key"
+  LEGACY_FLAG=" --allow-legacy-key"
 fi
+
+ENV_FILE="${INSTALL_DIR}/udp-relay.env"
+ESCAPED_KEY="${KEY_VALUE//\\/\\\\}"
+ESCAPED_KEY="${ESCAPED_KEY//\"/\\\"}"
+(
+  umask 077
+  printf 'UDP_RELAY_KEY="%s"\n' "${ESCAPED_KEY}" > "${ENV_FILE}"
+)
+chmod 0600 "${ENV_FILE}"
+chown root:root "${ENV_FILE}"
 
 cat >/etc/systemd/system/remoto-hbbs.service <<EOF
 [Unit]
@@ -120,7 +130,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=${INSTALL_DIR}/udp-relay --listen 0.0.0.0:${RELAY_PORT} --key ${KEY_VALUE} --idle 60 ${LEGACY_FLAG}
+EnvironmentFile=${ENV_FILE}
+ExecStart=${INSTALL_DIR}/udp-relay --listen [::]:${RELAY_PORT} --idle 60${LEGACY_FLAG}
 Restart=always
 RestartSec=2
 LimitNOFILE=65536

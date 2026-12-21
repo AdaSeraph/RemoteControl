@@ -7,11 +7,11 @@ bool isRemotoEnglish() {
   try {
     final lang = bind.mainGetLocalOption(key: 'lang').trim().toLowerCase();
     if (lang.isNotEmpty) {
-      return lang.startsWith('en');
+      return !lang.startsWith('zh');
     }
   } catch (_) {}
   final sys = PlatformDispatcher.instance.locale.languageCode.toLowerCase();
-  return sys.startsWith('en');
+  return !sys.startsWith('zh');
 }
 
 /// Bilingual helper for RemotoControl CN / EN UI strings.

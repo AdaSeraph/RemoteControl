@@ -32,7 +32,7 @@ index 3a84920..6e9a08e 100644
  
  // This function must be kept the same as the one in flutter and sciter code.
 diff --git a/src/lib.rs b/src/lib.rs
-index 5039545..0ed462f 100644
+index 5039545..4da8797 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -19,6 +19,7 @@ pub mod proxy;
@@ -43,11 +43,643 @@ index 5039545..0ed462f 100644
  pub use env_logger;
  pub use log;
  pub mod bytes_codec;
+@@ -189,7 +190,7 @@ impl AddrMangle {
+         let mut padded = [0u8; 16];
+         padded[..bytes.len()].copy_from_slice(bytes);
+         let number = u128::from_le_bytes(padded);
+-        let tm = (number >> 17) & (u32::max_value() as u128);
++        let tm = (number >> 17) & (u32::MAX as u128);
+         let ip = (((number >> 49) - tm) as u32).to_le_bytes();
+         let port = (number & 0xFFFFFF) - (tm & 0xFFFF);
+         SocketAddr::V4(SocketAddrV4::new(
+@@ -361,13 +362,18 @@ pub fn get_uuid() -> Vec<u8> {
+                 return uid;
+             }
+             Err(e) => {
+-                if LOG_COUNT
+-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+-                        (count < 30).then_some(count + 1)
+-                    })
+-                    .is_ok()
+-                {
+-                    log::error!("Failed to get machine uid: {e}");
++                loop {
++                    let count = LOG_COUNT.load(Ordering::SeqCst);
++                    if count >= 30 {
++                        break;
++                    }
++                    if LOG_COUNT
++                        .compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst)
++                        .is_ok()
++                    {
++                        log::error!("Failed to get machine uid: {e}");
++                        break;
++                    }
+                 }
+             }
+         }
+diff --git a/src/stream.rs b/src/stream.rs
+index 126d08a..099f705 100644
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -2,15 +2,47 @@ use crate::{bail, tcp, websocket, ResultType};
+ #[cfg(feature = "webrtc")]
+ use crate::webrtc;
+ use sodiumoxide::crypto::secretbox::Key;
+-use std::net::SocketAddr;
++use std::{
++    net::{IpAddr, Ipv4Addr, SocketAddr},
++    sync::{atomic::AtomicU64, Arc},
++};
+ use tokio::net::TcpStream;
+ 
+-// support Websocket and tcp.
++pub enum OutboundChunk {
++    Raw(Vec<u8>),
++    Bytes(bytes::Bytes),
++}
++
++pub struct OutboundSink {
++    tx: tokio::sync::mpsc::Sender<OutboundChunk>,
++    local_addr: SocketAddr,
++    is_secured: bool,
++    is_webrtc: bool,
++}
++
++// support Websocket, WebRTC, and tcp.
+ pub enum Stream {
+     #[cfg(feature = "webrtc")]
+     WebRTC(webrtc::WebRTCStream),
+     WebSocket(websocket::WsFramedStream),
+     Tcp(tcp::FramedStream),
++    Outbound(OutboundSink),
++}
++
++pub enum StreamReader {
++    #[cfg(feature = "webrtc")]
++    WebRTC(webrtc::WebRTCStreamReader),
++    WebSocket(websocket::WsFramedStreamReader),
++    Tcp(tcp::FramedStreamReader),
++    Empty(SocketAddr, bool),
++}
++
++pub enum StreamWriter {
++    #[cfg(feature = "webrtc")]
++    WebRTC(webrtc::WebRTCStreamWriter),
++    WebSocket(websocket::WsFramedStreamWriter),
++    Tcp(tcp::FramedStreamWriter),
++    Outbound(OutboundSink, Arc<AtomicU64>),
+ }
+ 
+ impl Stream {
+@@ -21,6 +53,7 @@ impl Stream {
+             Stream::WebRTC(s) => s.set_send_timeout(ms),
+             Stream::WebSocket(s) => s.set_send_timeout(ms),
+             Stream::Tcp(s) => s.set_send_timeout(ms),
++            Stream::Outbound(_) => {}
+         }
+     }
+ 
+@@ -31,6 +64,7 @@ impl Stream {
+             Stream::WebRTC(s) => s.set_raw(),
+             Stream::WebSocket(s) => s.set_raw(),
+             Stream::Tcp(s) => s.set_raw(),
++            Stream::Outbound(_) => {}
+         }
+     }
+ 
+@@ -47,6 +81,7 @@ impl Stream {
+             Stream::WebRTC(s) => s.set_max_packet_length(n),
+             Stream::WebSocket(s) => s.set_max_packet_length(n),
+             Stream::Tcp(s) => s.codec_mut().set_max_packet_length(n),
++            Stream::Outbound(_) => {}
+         }
+     }
+ 
+@@ -57,6 +92,11 @@ impl Stream {
+             Stream::WebRTC(s) => s.send_bytes(bytes).await,
+             Stream::WebSocket(s) => s.send_bytes(bytes).await,
+             Stream::Tcp(s) => s.send_bytes(bytes).await,
++            Stream::Outbound(s) => s
++                .tx
++                .send(OutboundChunk::Bytes(bytes))
++                .await
++                .map_err(|_| anyhow::anyhow!("outbound stream closed")),
+         }
+     }
+ 
+@@ -67,6 +107,11 @@ impl Stream {
+             Stream::WebRTC(s) => s.send_raw(bytes).await,
+             Stream::WebSocket(s) => s.send_raw(bytes).await,
+             Stream::Tcp(s) => s.send_raw(bytes).await,
++            Stream::Outbound(s) => s
++                .tx
++                .send(OutboundChunk::Raw(bytes))
++                .await
++                .map_err(|_| anyhow::anyhow!("outbound stream closed")),
+         }
+     }
+ 
+@@ -77,6 +122,7 @@ impl Stream {
+             Stream::WebRTC(s) => s.set_key(key),
+             Stream::WebSocket(s) => s.set_key(key),
+             Stream::Tcp(s) => s.set_key(key),
++            Stream::Outbound(_) => {}
+         }
+     }
+ 
+@@ -100,6 +146,7 @@ impl Stream {
+                 Stream::WebRTC(_) => bail!("key exchange version 1 does not apply to WebRTC"),
+                 Stream::WebSocket(s) => s.set_key_split(key, is_initiator, t),
+                 Stream::Tcp(s) => s.set_key_split(key, is_initiator, t),
++                Stream::Outbound(_) => bail!("key exchange does not apply to outbound sink"),
+             },
+             v => bail!("unsupported key exchange version {}", v),
+         }
+@@ -148,6 +195,7 @@ impl Stream {
+             Stream::WebRTC(s) => s.is_secured(),
+             Stream::WebSocket(s) => s.is_secured(),
+             Stream::Tcp(s) => s.is_secured(),
++            Stream::Outbound(s) => s.is_secured,
+         }
+     }
+ 
+@@ -158,6 +206,7 @@ impl Stream {
+         match self {
+             #[cfg(feature = "webrtc")]
+             Stream::WebRTC(_) => true,
++            Stream::Outbound(s) => s.is_webrtc,
+             #[allow(unreachable_patterns)]
+             _ => false,
+         }
+@@ -242,6 +291,7 @@ impl Stream {
+             Stream::WebRTC(s) => s.next_timeout(timeout).await,
+             Stream::WebSocket(s) => s.next_timeout(timeout).await,
+             Stream::Tcp(s) => s.next_timeout(timeout).await,
++            Stream::Outbound(_) => None,
+         }
+     }
+ 
+@@ -253,6 +303,11 @@ impl Stream {
+             Self::WebRTC(s) => s.send(msg).await,
+             Self::WebSocket(ws) => ws.send(msg).await,
+             Self::Tcp(tcp) => tcp.send(msg).await,
++            Self::Outbound(s) => s
++                .tx
++                .send(OutboundChunk::Raw(msg.write_to_bytes()?))
++                .await
++                .map_err(|_| anyhow::anyhow!("outbound stream closed")),
+         }
+     }
+ 
+@@ -264,6 +319,7 @@ impl Stream {
+             Self::WebRTC(s) => s.next().await,
+             Self::WebSocket(ws) => ws.next().await,
+             Self::Tcp(tcp) => tcp.next().await,
++            Self::Outbound(_) => None,
+         }
+     }
+ 
+@@ -274,6 +330,7 @@ impl Stream {
+             Self::WebRTC(s) => s.local_addr(),
+             Self::WebSocket(ws) => ws.local_addr(),
+             Self::Tcp(tcp) => tcp.local_addr(),
++            Self::Outbound(s) => s.local_addr,
+         }
+     }
+ 
+@@ -281,6 +338,316 @@ impl Stream {
+     pub fn from(stream: TcpStream, stream_addr: SocketAddr) -> Self {
+         Self::Tcp(tcp::FramedStream::from(stream, stream_addr))
+     }
++
++    #[inline]
++    pub fn from_outbound(
++        tx: tokio::sync::mpsc::Sender<OutboundChunk>,
++        local_addr: SocketAddr,
++        is_secured: bool,
++    ) -> Self {
++        Self::from_outbound_with_webrtc(tx, local_addr, is_secured, false)
++    }
++
++    #[inline]
++    pub fn from_outbound_with_webrtc(
++        tx: tokio::sync::mpsc::Sender<OutboundChunk>,
++        local_addr: SocketAddr,
++        is_secured: bool,
++        is_webrtc: bool,
++    ) -> Self {
++        Self::Outbound(OutboundSink {
++            tx,
++            local_addr,
++            is_secured,
++            is_webrtc,
++        })
++    }
++
++    pub fn split(self) -> (StreamReader, StreamWriter) {
++        let me = std::mem::ManuallyDrop::new(self);
++        // SAFETY: `me` is `ManuallyDrop`, so `Stream::drop` does not run on the original
++        // enum; each branch moves out its owned inner stream exactly once.
++        match &*me {
++            #[cfg(feature = "webrtc")]
++            Stream::WebRTC(s) => {
++                let s = unsafe { std::ptr::read(s) };
++                let (r, w) = s.split();
++                (StreamReader::WebRTC(r), StreamWriter::WebRTC(w))
++            }
++            Stream::WebSocket(ws) => {
++                let ws = unsafe { std::ptr::read(ws) };
++                let (r, w) = ws.split();
++                (StreamReader::WebSocket(r), StreamWriter::WebSocket(w))
++            }
++            Stream::Tcp(tcp) => {
++                let tcp = unsafe { std::ptr::read(tcp) };
++                let (r, w) = tcp.split();
++                (StreamReader::Tcp(r), StreamWriter::Tcp(w))
++            }
++            Stream::Outbound(s) => {
++                let s = unsafe { std::ptr::read(s) };
++                let addr = s.local_addr;
++                let sec = s.is_secured;
++                (
++                    StreamReader::Empty(addr, sec),
++                    StreamWriter::Outbound(s, Arc::new(AtomicU64::new(0))),
++                )
++            }
++        }
++    }
++}
++
++impl StreamReader {
++    #[inline]
++    pub async fn next(&mut self) -> Option<Result<bytes::BytesMut, std::io::Error>> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.next().await,
++            Self::WebSocket(ws) => ws.next().await,
++            Self::Tcp(tcp) => tcp.next().await,
++            Self::Empty(_, _) => None,
++        }
++    }
++
++    #[inline]
++    pub async fn next_timeout(
++        &mut self,
++        timeout: u64,
++    ) -> Option<Result<bytes::BytesMut, std::io::Error>> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.next_timeout(timeout).await,
++            Self::WebSocket(ws) => ws.next_timeout(timeout).await,
++            Self::Tcp(tcp) => tcp.next_timeout(timeout).await,
++            Self::Empty(_, _) => None,
++        }
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.set_raw(),
++            Self::WebSocket(ws) => ws.set_raw(),
++            Self::Tcp(tcp) => tcp.set_raw(),
++            Self::Empty(_, _) => {}
++        }
++    }
++
++    #[inline]
++    pub fn set_max_packet_length(&mut self, n: usize) {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.set_max_packet_length(n),
++            Self::WebSocket(ws) => ws.set_max_packet_length(n),
++            Self::Tcp(tcp) => tcp.set_max_packet_length(n),
++            Self::Empty(_, _) => {}
++        }
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.is_secured(),
++            Self::WebSocket(ws) => ws.is_secured(),
++            Self::Tcp(tcp) => tcp.is_secured(),
++            Self::Empty(_, sec) => *sec,
++        }
++    }
++
++    #[inline]
++    pub fn is_tcp(&self) -> bool {
++        matches!(self, Self::Tcp(_))
++    }
++
++    #[inline]
++    pub fn is_tcp_or_ws(&self) -> bool {
++        matches!(self, Self::Tcp(_) | Self::WebSocket(_))
++    }
++
++    #[inline]
++    pub fn is_webrtc(&self) -> bool {
++        #[cfg(feature = "webrtc")]
++        {
++            matches!(self, Self::WebRTC(_))
++        }
++        #[cfg(not(feature = "webrtc"))]
++        {
++            false
++        }
++    }
++
++    #[inline]
++    pub fn rx_progress(&self) -> Option<u64> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => Some(s.rx_progress()),
++            #[allow(unreachable_patterns)]
++            _ => None,
++        }
++    }
++
++    #[inline]
++    pub fn webrtc_disconnected(&self) -> bool {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.is_disconnected(),
++            #[allow(unreachable_patterns)]
++            _ => false,
++        }
++    }
++
++    #[inline]
++    pub fn close_webrtc(&self) {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.close_detached(),
++            #[allow(unreachable_patterns)]
++            _ => {}
++        }
++    }
++
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.local_addr(),
++            Self::WebSocket(ws) => ws.local_addr(),
++            Self::Tcp(tcp) => tcp.local_addr(),
++            Self::Empty(addr, _) => *addr,
++        }
++    }
++}
++
++impl StreamWriter {
++    #[inline]
++    pub fn set_send_timeout(&mut self, ms: u64) {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.set_send_timeout(ms),
++            Self::WebSocket(ws) => ws.set_send_timeout(ms),
++            Self::Tcp(tcp) => tcp.set_send_timeout(ms),
++            Self::Outbound(_, t) => t.store(ms, std::sync::atomic::Ordering::Relaxed),
++        }
++    }
++
++    #[inline]
++    pub fn send_timeout_handle(&self) -> Arc<AtomicU64> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.send_timeout_handle(),
++            Self::WebSocket(ws) => ws.send_timeout_handle(),
++            Self::Tcp(tcp) => tcp.send_timeout_handle(),
++            Self::Outbound(_, t) => t.clone(),
++        }
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.set_raw(),
++            Self::WebSocket(ws) => ws.set_raw(),
++            Self::Tcp(tcp) => tcp.set_raw(),
++            Self::Outbound(_, _) => {}
++        }
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.is_secured(),
++            Self::WebSocket(ws) => ws.is_secured(),
++            Self::Tcp(tcp) => tcp.is_secured(),
++            Self::Outbound(s, _) => s.is_secured,
++        }
++    }
++
++    #[inline]
++    pub fn is_webrtc(&self) -> bool {
++        #[cfg(feature = "webrtc")]
++        {
++            matches!(self, Self::WebRTC(_))
++        }
++        #[cfg(not(feature = "webrtc"))]
++        {
++            false
++        }
++    }
++
++    #[inline]
++    pub fn close_webrtc(&self) {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.close_detached(),
++            #[allow(unreachable_patterns)]
++            _ => {}
++        }
++    }
++
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.local_addr(),
++            Self::WebSocket(ws) => ws.local_addr(),
++            Self::Tcp(tcp) => tcp.local_addr(),
++            Self::Outbound(s, _) => s.local_addr,
++        }
++    }
++
++    #[inline]
++    pub async fn send(&mut self, msg: &impl protobuf::Message) -> ResultType<()> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.send(msg).await,
++            Self::WebSocket(ws) => ws.send(msg).await,
++            Self::Tcp(tcp) => tcp.send(msg).await,
++            Self::Outbound(s, _) => s
++                .tx
++                .send(OutboundChunk::Raw(msg.write_to_bytes()?))
++                .await
++                .map_err(|_| anyhow::anyhow!("outbound stream closed")),
++        }
++    }
++
++    #[inline]
++    pub async fn send_raw(&mut self, bytes: Vec<u8>) -> ResultType<()> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.send_raw(bytes).await,
++            Self::WebSocket(ws) => ws.send_raw(bytes).await,
++            Self::Tcp(tcp) => tcp.send_raw(bytes).await,
++            Self::Outbound(s, _) => s
++                .tx
++                .send(OutboundChunk::Raw(bytes))
++                .await
++                .map_err(|_| anyhow::anyhow!("outbound stream closed")),
++        }
++    }
++
++    #[inline]
++    pub async fn send_bytes(&mut self, bytes: bytes::Bytes) -> ResultType<()> {
++        match self {
++            #[cfg(feature = "webrtc")]
++            Self::WebRTC(s) => s.send_bytes(bytes).await,
++            Self::WebSocket(ws) => ws.send_bytes(bytes).await,
++            Self::Tcp(tcp) => tcp.send_bytes(bytes).await,
++            Self::Outbound(s, _) => s
++                .tx
++                .send(OutboundChunk::Bytes(bytes))
++                .await
++                .map_err(|_| anyhow::anyhow!("outbound stream closed")),
++        }
++    }
++}
++
++impl Default for StreamReader {
++    fn default() -> Self {
++        Self::Empty(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0), false)
++    }
+ }
+ 
+ /// Owning the stream owns the transport, WebRTC included.
+@@ -319,4 +686,88 @@ mod tests {
+         assert!(set(2).is_err());
+         assert!(set(1).is_ok());
+     }
++
++    #[tokio::test]
++    async fn test_stream_split_concurrent_read_write_under_backpressure() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let (a_tcp, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
++        let a_tcp = a_tcp.unwrap();
++        let (b_tcp, b_addr) = accepted.unwrap();
++
++        let mut stream_a = Stream::from(a_tcp, addr);
++        let mut stream_b = Stream::from(b_tcp, b_addr);
++        stream_a.set_send_timeout(5_000);
++        stream_b.set_send_timeout(5_000);
++
++        let (mut a_reader, mut a_writer) = stream_a.split();
++        let (mut b_reader, mut b_writer) = stream_b.split();
++        let timeout_handle = a_writer.send_timeout_handle();
++        timeout_handle.store(4_000, std::sync::atomic::Ordering::Relaxed);
++
++        const BULK_FRAMES: usize = 80;
++        const CHUNK_SIZE: usize = 64 * 1024;
++        const CONTROL_FRAMES: usize = 20;
++
++        let a_write_task = tokio::spawn(async move {
++            for i in 0..BULK_FRAMES {
++                let mut buf = vec![0x11u8; CHUNK_SIZE];
++                buf[0] = (i & 0xFF) as u8;
++                a_writer.send_raw(buf).await.unwrap();
++            }
++        });
++        let b_write_task = tokio::spawn(async move {
++            for i in 0..CONTROL_FRAMES {
++                b_writer.send_raw(vec![0x22u8, i as u8]).await.unwrap();
++                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
++            }
++        });
++        let a_read_task = tokio::spawn(async move {
++            for i in 0..CONTROL_FRAMES {
++                let frame = a_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(&frame[..], &[0x22u8, i as u8]);
++            }
++        });
++        let b_read_task = tokio::spawn(async move {
++            for i in 0..BULK_FRAMES {
++                let frame = b_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(frame.len(), CHUNK_SIZE);
++                assert_eq!(frame[0], (i & 0xFF) as u8);
++            }
++        });
++
++        let (r1, r2, r3, r4) = crate::timeout(10_000, async {
++            tokio::join!(a_write_task, b_write_task, a_read_task, b_read_task)
++        })
++        .await
++        .expect("Stream::split() deadlocked under concurrent bidirectional backpressure");
++        r1.unwrap();
++        r2.unwrap();
++        r3.unwrap();
++        r4.unwrap();
++    }
++
++    #[tokio::test]
++    async fn test_stream_from_outbound_forwards_chunks() {
++        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
++        let addr: SocketAddr = "127.0.0.1:12345".parse().unwrap();
++        let mut s = Stream::from_outbound(tx, addr, true);
++        assert!(s.is_secured());
++        assert!(!s.is_webrtc());
++        assert_eq!(s.local_addr(), addr);
++        let (tx_rtc, _rx_rtc) = tokio::sync::mpsc::channel(4);
++        let s_rtc = Stream::from_outbound_with_webrtc(tx_rtc, addr, false, true);
++        assert!(s_rtc.is_webrtc());
++        assert!(!s_rtc.is_secured());
++        s.send_raw(vec![1, 2, 3]).await.unwrap();
++        s.send_bytes(bytes::Bytes::from_static(&[4, 5])).await.unwrap();
++        match rx.recv().await.unwrap() {
++            OutboundChunk::Raw(v) => assert_eq!(v, vec![1, 2, 3]),
++            _ => panic!("expected Raw chunk"),
++        }
++        match rx.recv().await.unwrap() {
++            OutboundChunk::Bytes(b) => assert_eq!(&b[..], &[4, 5]),
++            _ => panic!("expected Bytes chunk"),
++        }
++    }
+ }
 diff --git a/src/tcp.rs b/src/tcp.rs
-index 25ed666..a5d6b72 100644
+index 25ed666..02eb31a 100644
 --- a/src/tcp.rs
 +++ b/src/tcp.rs
-@@ -129,7 +129,26 @@ impl FramedStream {
+@@ -12,14 +12,18 @@ use std::{
+     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+     ops::{Deref, DerefMut},
+     pin::Pin,
++    sync::{
++        atomic::{AtomicU64, Ordering},
++        Arc,
++    },
+     task::{Context, Poll},
+ };
+ use tokio::{
+-    io::{AsyncRead, AsyncWrite, ReadBuf},
++    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf},
+     net::{lookup_host, TcpListener, TcpSocket, ToSocketAddrs},
+ };
+ use tokio_socks::IntoTargetAddr;
+-use tokio_util::codec::Framed;
++use tokio_util::codec::{Framed, FramedRead, FramedWrite};
+ 
+ pub trait TcpStreamTrait: AsyncRead + AsyncWrite + Unpin {}
+ pub struct DynTcpStream(pub Box<dyn TcpStreamTrait + Send + Sync>);
+@@ -129,7 +133,26 @@ impl FramedStream {
                  crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4())
              };
              let result: ResultType<_> = async {
@@ -75,6 +707,242 @@ index 25ed666..a5d6b72 100644
                  Ok(super::timeout(ms_timeout, socket.connect(remote_addr)).await??)
              }
              .await;
+@@ -259,6 +282,155 @@ impl FramedStream {
+         nonce.0[..std::mem::size_of_val(&seqnum)].copy_from_slice(&seqnum.to_le_bytes());
+         nonce
+     }
++
++    pub fn split(self) -> (FramedStreamReader, FramedStreamWriter) {
++        let addr = self.1;
++        let encrypt_reader = self.2.clone();
++        let encrypt_writer = self.2;
++        let send_timeout = Arc::new(AtomicU64::new(self.3));
++        let parts = self.0.into_parts();
++        let (read_half, write_half) = tokio::io::split(parts.io);
++        let mut reader = FramedRead::new(read_half, parts.codec);
++        if !parts.read_buf.is_empty() {
++            *reader.read_buffer_mut() = parts.read_buf;
++        }
++        let writer = FramedWrite::new(write_half, parts.codec);
++        (
++            FramedStreamReader {
++                reader,
++                addr,
++                decrypt: encrypt_reader,
++            },
++            FramedStreamWriter {
++                writer,
++                pending_write: parts.write_buf,
++                addr,
++                encrypt: encrypt_writer,
++                send_timeout,
++            },
++        )
++    }
++}
++
++pub struct FramedStreamReader {
++    reader: FramedRead<ReadHalf<DynTcpStream>, BytesCodec>,
++    addr: SocketAddr,
++    decrypt: Option<Encrypt>,
++}
++
++impl FramedStreamReader {
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        self.addr
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        self.reader.decoder_mut().set_raw();
++        self.decrypt = None;
++    }
++
++    #[inline]
++    pub fn set_max_packet_length(&mut self, n: usize) {
++        self.reader.decoder_mut().set_max_packet_length(n);
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        self.decrypt.is_some()
++    }
++
++    #[inline]
++    pub async fn next(&mut self) -> Option<Result<BytesMut, Error>> {
++        let mut res = self.reader.next().await;
++        if let Some(Ok(bytes)) = res.as_mut() {
++            if let Some(key) = self.decrypt.as_mut() {
++                if let Err(err) = key.dec(bytes) {
++                    return Some(Err(err));
++                }
++            }
++        }
++        res
++    }
++
++    #[inline]
++    pub async fn next_timeout(&mut self, ms: u64) -> Option<Result<BytesMut, Error>> {
++        if let Ok(res) = super::timeout(ms, self.next()).await {
++            res
++        } else {
++            None
++        }
++    }
++}
++
++pub struct FramedStreamWriter {
++    writer: FramedWrite<WriteHalf<DynTcpStream>, BytesCodec>,
++    pending_write: BytesMut,
++    addr: SocketAddr,
++    encrypt: Option<Encrypt>,
++    send_timeout: Arc<AtomicU64>,
++}
++
++impl FramedStreamWriter {
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        self.addr
++    }
++
++    #[inline]
++    pub fn set_send_timeout(&mut self, ms: u64) {
++        self.send_timeout.store(ms, Ordering::Relaxed);
++    }
++
++    #[inline]
++    pub fn send_timeout_handle(&self) -> Arc<AtomicU64> {
++        self.send_timeout.clone()
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        self.writer.encoder_mut().set_raw();
++        self.encrypt = None;
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        self.encrypt.is_some()
++    }
++
++    #[inline]
++    pub async fn send(&mut self, msg: &impl Message) -> ResultType<()> {
++        self.send_raw(msg.write_to_bytes()?).await
++    }
++
++    #[inline]
++    pub async fn send_raw(&mut self, msg: Vec<u8>) -> ResultType<()> {
++        let mut msg = msg;
++        if let Some(key) = self.encrypt.as_mut() {
++            msg = key.enc(&msg);
++        }
++        self.send_bytes(bytes::Bytes::from(msg)).await?;
++        Ok(())
++    }
++
++    #[inline]
++    pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
++        let ms = self.send_timeout.load(Ordering::Relaxed);
++        let fut = async {
++            if !self.pending_write.is_empty() {
++                self.writer.get_mut().write_all(&self.pending_write).await?;
++                self.pending_write.clear();
++            }
++            self.writer.send(bytes).await?;
++            Ok::<_, Error>(())
++        };
++        if ms > 0 {
++            super::timeout(ms, fut).await??;
++        } else {
++            fut.await?;
++        }
++        Ok(())
++    }
+ }
+ 
+ const DEFAULT_BACKLOG: u32 = 128;
+@@ -561,4 +733,79 @@ mod tests {
+         };
+         assert!(Encrypt::new_split(secretbox::gen_key(), true, &t).is_err());
+     }
++
++    #[tokio::test]
++    async fn test_framed_stream_split_concurrent_backpressure() {
++        let listener = new_listener("127.0.0.1:0", false).await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let (client_tcp, accepted) =
++            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
++        let client_tcp = client_tcp.unwrap();
++        let (server_tcp, server_addr) = accepted.unwrap();
++
++        let mut client = FramedStream::from(client_tcp, addr);
++        let mut server = FramedStream::from(server_tcp, server_addr);
++        let key = secretbox::gen_key();
++        let t = transcript(KX_VERSION_LATEST);
++        client.set_key_split(key.clone(), true, &t).unwrap();
++        server.set_key_split(key, false, &t).unwrap();
++
++        let (mut c_reader, mut c_writer) = client.split();
++        let (mut s_reader, mut s_writer) = server.split();
++        c_writer.set_send_timeout(5_000);
++        s_writer.set_send_timeout(5_000);
++
++        const FRAMES: usize = 64;
++        const PAYLOAD_LEN: usize = 32 * 1024;
++        let payload = vec![0xABu8; PAYLOAD_LEN];
++
++        let c_send = tokio::spawn({
++            let payload = payload.clone();
++            async move {
++                for i in 0..FRAMES {
++                    let mut frame = payload.clone();
++                    frame[0] = (i & 0xFF) as u8;
++                    c_writer.send_raw(frame).await.unwrap();
++                }
++                c_writer
++            }
++        });
++        let s_send = tokio::spawn({
++            let payload = payload.clone();
++            async move {
++                for i in 0..FRAMES {
++                    let mut frame = payload.clone();
++                    frame[0] = (i & 0xFF) as u8;
++                    s_writer.send_raw(frame).await.unwrap();
++                }
++                s_writer
++            }
++        });
++        let c_recv = tokio::spawn(async move {
++            for i in 0..FRAMES {
++                let got = c_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(got.len(), PAYLOAD_LEN);
++                assert_eq!(got[0], (i & 0xFF) as u8);
++            }
++            c_reader
++        });
++        let s_recv = tokio::spawn(async move {
++            for i in 0..FRAMES {
++                let got = s_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(got.len(), PAYLOAD_LEN);
++                assert_eq!(got[0], (i & 0xFF) as u8);
++            }
++            s_reader
++        });
++
++        let (r1, r2, r3, r4) = crate::timeout(10_000, async {
++            tokio::join!(c_send, s_send, c_recv, s_recv)
++        })
++        .await
++        .expect("split stream concurrent transfer timed out");
++        r1.unwrap();
++        r2.unwrap();
++        r3.unwrap();
++        r4.unwrap();
++    }
+ }
 diff --git a/src/udp.rs b/src/udp.rs
 index bda2cf6..1cfd229 100644
 --- a/src/udp.rs
@@ -90,4 +958,677 @@ index bda2cf6..1cfd229 100644
 +    };
      socket.bind(&addr.into())?;
      Ok(socket)
+ }
+diff --git a/src/webrtc.rs b/src/webrtc.rs
+index f33f914..fe2ff38 100644
+--- a/src/webrtc.rs
++++ b/src/webrtc.rs
+@@ -19,7 +19,7 @@
+ use std::collections::HashMap;
+ use std::io::{Error, ErrorKind};
+ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex as StdMutex};
+ use std::time::Duration;
+ 
+@@ -1531,6 +1531,136 @@ impl WebRTCStream {
+             Err(_) => None,
+         }
+     }
++
++    pub fn split(self) -> (WebRTCStreamReader, WebRTCStreamWriter) {
++        let send_timeout = Arc::new(AtomicU64::new(self.send_timeout));
++        let guard = Arc::new(WebRTCSplitGuard(self.clone()));
++        let reader = WebRTCStreamReader {
++            inner: self.clone(),
++            _guard: guard.clone(),
++        };
++        let writer = WebRTCStreamWriter {
++            inner: self,
++            send_timeout,
++            _guard: guard,
++        };
++        (reader, writer)
++    }
++}
++
++struct WebRTCSplitGuard(WebRTCStream);
++
++impl Drop for WebRTCSplitGuard {
++    fn drop(&mut self) {
++        self.0.close_detached();
++    }
++}
++
++pub struct WebRTCStreamReader {
++    inner: WebRTCStream,
++    _guard: Arc<WebRTCSplitGuard>,
++}
++
++impl WebRTCStreamReader {
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        self.inner.local_addr()
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        self.inner.set_raw();
++    }
++
++    #[inline]
++    pub fn set_max_packet_length(&mut self, n: usize) {
++        self.inner.set_max_packet_length(n);
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        self.inner.is_secured()
++    }
++
++    #[inline]
++    pub fn rx_progress(&self) -> u64 {
++        self.inner.rx_progress()
++    }
++
++    #[inline]
++    pub fn is_disconnected(&self) -> bool {
++        self.inner.is_disconnected()
++    }
++
++    #[inline]
++    pub fn close_detached(&self) {
++        self.inner.close_detached();
++    }
++
++    #[inline]
++    pub async fn next(&mut self) -> Option<Result<BytesMut, Error>> {
++        self.inner.next().await
++    }
++
++    #[inline]
++    pub async fn next_timeout(&mut self, ms: u64) -> Option<Result<BytesMut, Error>> {
++        self.inner.next_timeout(ms).await
++    }
++}
++
++pub struct WebRTCStreamWriter {
++    inner: WebRTCStream,
++    send_timeout: Arc<AtomicU64>,
++    _guard: Arc<WebRTCSplitGuard>,
++}
++
++impl WebRTCStreamWriter {
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        self.inner.local_addr()
++    }
++
++    #[inline]
++    pub fn set_send_timeout(&mut self, ms: u64) {
++        self.send_timeout.store(ms, Ordering::Relaxed);
++    }
++
++    #[inline]
++    pub fn send_timeout_handle(&self) -> Arc<AtomicU64> {
++        self.send_timeout.clone()
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        self.inner.set_raw();
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        self.inner.is_secured()
++    }
++
++    #[inline]
++    pub fn close_detached(&self) {
++        self.inner.close_detached();
++    }
++
++    #[inline]
++    pub async fn send(&mut self, msg: &impl Message) -> ResultType<()> {
++        self.send_raw(msg.write_to_bytes()?).await
++    }
++
++    #[inline]
++    pub async fn send_raw(&mut self, msg: Vec<u8>) -> ResultType<()> {
++        self.send_bytes(Bytes::from(msg)).await
++    }
++
++    #[inline]
++    pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
++        self.inner
++            .set_send_timeout(self.send_timeout.load(Ordering::Relaxed));
++        self.inner.send_bytes(bytes).await
++    }
+ }
+ 
+ pub fn is_webrtc_endpoint(endpoint: &str) -> bool {
+diff --git a/src/websocket.rs b/src/websocket.rs
+index 02f0b12..9d32c96 100644
+--- a/src/websocket.rs
++++ b/src/websocket.rs
+@@ -13,13 +13,16 @@ use crate::{
+ };
+ use async_recursion::async_recursion;
+ use bytes::{Bytes, BytesMut};
+-use futures::{future::Either, SinkExt, StreamExt};
++use futures::{future::Either, Sink, SinkExt, Stream as FuturesStream, StreamExt};
+ use std::{
+     io::{self, Error, ErrorKind},
+     net::SocketAddr,
+     pin::Pin,
+-    sync::Arc,
+-    task::{Context, Poll},
++    sync::{
++        atomic::{AtomicU64, Ordering},
++        Arc, Mutex as StdMutex,
++    },
++    task::{Context, Poll, Wake, Waker},
+     time::Duration,
+ };
+ use tokio::{
+@@ -451,6 +454,317 @@ impl WsFramedStream {
+             Err(_) => None,
+         }
+     }
++
++    pub fn split(self) -> (WsFramedStreamReader, WsFramedStreamWriter) {
++        let decrypt = self.encrypt.clone();
++        let encrypt = self.encrypt;
++        let send_timeout = Arc::new(AtomicU64::new(self.send_timeout));
++        let shared = Arc::new(StdMutex::new(WsShared {
++            stream: self.stream,
++        }));
++        let wakers = Arc::new(WsWakers::default());
++        (
++            WsFramedStreamReader {
++                shared: shared.clone(),
++                wakers: wakers.clone(),
++                addr: self.addr,
++                decrypt,
++            },
++            WsFramedStreamWriter {
++                shared,
++                wakers,
++                addr: self.addr,
++                encrypt,
++                send_timeout,
++            },
++        )
++    }
++}
++
++struct WsShared {
++    stream: WsStream,
++}
++
++#[derive(Default)]
++struct WsWakersInner {
++    read_waker: Option<Waker>,
++    write_waker: Option<Waker>,
++}
++
++#[derive(Default)]
++struct WsWakers {
++    inner: StdMutex<WsWakersInner>,
++}
++
++impl WsWakers {
++    fn set_read_waker(&self, waker: &Waker) {
++        let mut guard = self.inner.lock().unwrap();
++        if !guard.read_waker.as_ref().is_some_and(|w| w.will_wake(waker)) {
++            guard.read_waker = Some(waker.clone());
++        }
++    }
++
++    fn clear_read_waker(&self) {
++        self.inner.lock().unwrap().read_waker = None;
++    }
++
++    fn set_write_waker(&self, waker: &Waker) {
++        let mut guard = self.inner.lock().unwrap();
++        if !guard.write_waker.as_ref().is_some_and(|w| w.will_wake(waker)) {
++            guard.write_waker = Some(waker.clone());
++        }
++    }
++
++    fn clear_write_waker(&self) {
++        self.inner.lock().unwrap().write_waker = None;
++    }
++
++    fn wake_reader(&self) {
++        let w = self.inner.lock().unwrap().read_waker.take();
++        if let Some(w) = w {
++            w.wake();
++        }
++    }
++
++    fn wake_writer(&self) {
++        let w = self.inner.lock().unwrap().write_waker.take();
++        if let Some(w) = w {
++            w.wake();
++        }
++    }
++
++    fn wake_all(&self) {
++        let (r, w) = {
++            let mut guard = self.inner.lock().unwrap();
++            (guard.read_waker.take(), guard.write_waker.take())
++        };
++        if let Some(w) = r {
++            w.wake();
++        }
++        if let Some(w) = w {
++            w.wake();
++        }
++    }
++}
++
++impl Wake for WsWakers {
++    fn wake(self: Arc<Self>) {
++        self.wake_all();
++    }
++
++    fn wake_by_ref(self: &Arc<Self>) {
++        self.wake_all();
++    }
++}
++
++pub struct WsFramedStreamReader {
++    shared: Arc<StdMutex<WsShared>>,
++    wakers: Arc<WsWakers>,
++    addr: SocketAddr,
++    decrypt: Option<Encrypt>,
++}
++
++impl Drop for WsFramedStreamReader {
++    fn drop(&mut self) {
++        self.wakers.clear_read_waker();
++        self.wakers.wake_writer();
++    }
++}
++
++impl WsFramedStreamReader {
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        self.addr
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        self.decrypt = None;
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        self.decrypt.is_some()
++    }
++
++    #[inline]
++    pub fn set_max_packet_length(&mut self, n: usize) {
++        let set_config = |c: &mut tungstenite::protocol::WebSocketConfig| {
++            c.max_message_size = Some(n.min(DEFAULT_MAX_MESSAGE_SIZE));
++            c.max_frame_size = Some(n.min(DEFAULT_MAX_FRAME_SIZE));
++        };
++        let mut guard = self.shared.lock().unwrap();
++        match &mut guard.stream {
++            Either::Left(stream) => stream.set_config(set_config),
++            Either::Right(stream) => stream.set_config(set_config),
++        }
++    }
++
++    #[inline]
++    pub async fn next(&mut self) -> Option<Result<BytesMut, Error>> {
++        loop {
++            let msg = futures::future::poll_fn(|cx| {
++                self.wakers.set_read_waker(cx.waker());
++                let fanout_waker = Waker::from(self.wakers.clone());
++                let mut fanout_cx = Context::from_waker(&fanout_waker);
++                let poll = {
++                    let mut guard = self.shared.lock().unwrap();
++                    Pin::new(&mut guard.stream).poll_next(&mut fanout_cx)
++                };
++                if poll.is_ready() {
++                    self.wakers.clear_read_waker();
++                    self.wakers.wake_writer();
++                }
++                poll
++            })
++            .await;
++            let Some(msg) = msg else {
++                return None;
++            };
++            let msg = match msg {
++                Ok(msg) => msg,
++                Err(e) => {
++                    log::error!("{}", e);
++                    return Some(Err(match e {
++                        tungstenite::Error::Io(err) => err,
++                        err => Error::new(ErrorKind::Other, err),
++                    }));
++                }
++            };
++
++            match msg {
++                WsMessage::Binary(data) => {
++                    let mut bytes = BytesMut::from(&data[..]);
++                    if let Some(key) = self.decrypt.as_mut() {
++                        if let Err(err) = key.dec(&mut bytes) {
++                            return Some(Err(err));
++                        }
++                    }
++                    return Some(Ok(bytes));
++                }
++                WsMessage::Text(text) => {
++                    if self.is_secured() {
++                        return Some(Err(Error::new(
++                            ErrorKind::InvalidData,
++                            "WebSocket text frame received after encryption was enabled",
++                        )));
++                    }
++                    let bytes = BytesMut::from(text.as_bytes());
++                    return Some(Ok(bytes));
++                }
++                WsMessage::Close(_) => {
++                    return None;
++                }
++                _ => {
++                    continue;
++                }
++            }
++        }
++    }
++
++    #[inline]
++    pub async fn next_timeout(&mut self, ms: u64) -> Option<Result<BytesMut, Error>> {
++        match timeout(Duration::from_millis(ms), self.next()).await {
++            Ok(res) => res,
++            Err(_) => None,
++        }
++    }
++}
++
++pub struct WsFramedStreamWriter {
++    shared: Arc<StdMutex<WsShared>>,
++    wakers: Arc<WsWakers>,
++    addr: SocketAddr,
++    encrypt: Option<Encrypt>,
++    send_timeout: Arc<AtomicU64>,
++}
++
++impl Drop for WsFramedStreamWriter {
++    fn drop(&mut self) {
++        self.wakers.clear_write_waker();
++        self.wakers.wake_reader();
++    }
++}
++
++impl WsFramedStreamWriter {
++    #[inline]
++    pub fn local_addr(&self) -> SocketAddr {
++        self.addr
++    }
++
++    #[inline]
++    pub fn set_send_timeout(&mut self, ms: u64) {
++        self.send_timeout.store(ms, Ordering::Relaxed);
++    }
++
++    #[inline]
++    pub fn send_timeout_handle(&self) -> Arc<AtomicU64> {
++        self.send_timeout.clone()
++    }
++
++    #[inline]
++    pub fn set_raw(&mut self) {
++        self.encrypt = None;
++    }
++
++    #[inline]
++    pub fn is_secured(&self) -> bool {
++        self.encrypt.is_some()
++    }
++
++    #[inline]
++    pub async fn send(&mut self, msg: &impl Message) -> ResultType<()> {
++        self.send_raw(msg.write_to_bytes()?).await
++    }
++
++    #[inline]
++    pub async fn send_raw(&mut self, msg: Vec<u8>) -> ResultType<()> {
++        let mut msg = msg;
++        if let Some(key) = self.encrypt.as_mut() {
++            msg = key.enc(&msg);
++        }
++        self.send_bytes(Bytes::from(msg)).await
++    }
++
++    pub async fn send_bytes(&mut self, bytes: Bytes) -> ResultType<()> {
++        let mut pending = Some(WsMessage::Binary(bytes));
++        let send_fut = futures::future::poll_fn(|cx| {
++            self.wakers.set_write_waker(cx.waker());
++            let fanout_waker = Waker::from(self.wakers.clone());
++            let mut fanout_cx = Context::from_waker(&fanout_waker);
++            let poll = {
++                let mut guard = self.shared.lock().unwrap();
++                if pending.is_some() {
++                    match Pin::new(&mut guard.stream).poll_ready(&mut fanout_cx) {
++                        Poll::Pending => Poll::Pending,
++                        Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
++                        Poll::Ready(Ok(())) => {
++                            let msg = pending.take().unwrap();
++                            if let Err(err) = Pin::new(&mut guard.stream).start_send(msg) {
++                                Poll::Ready(Err(err))
++                            } else {
++                                Pin::new(&mut guard.stream).poll_flush(&mut fanout_cx)
++                            }
++                        }
++                    }
++                } else {
++                    Pin::new(&mut guard.stream).poll_flush(&mut fanout_cx)
++                }
++            };
++            if poll.is_ready() {
++                self.wakers.clear_write_waker();
++                self.wakers.wake_reader();
++            }
++            poll
++        });
++        let ms = self.send_timeout.load(Ordering::Relaxed);
++        if ms > 0 {
++            timeout(Duration::from_millis(ms), send_fut).await??;
++        } else {
++            send_fut.await?;
++        }
++        Ok(())
++    }
+ }
+ 
+ pub fn is_ws_endpoint(endpoint: &str) -> bool {
+@@ -902,4 +1216,180 @@ mod tests {
+             Err(_) => panic!("next() hung on a fragmented message over the cap"),
+         }
+     }
++
++    #[tokio::test]
++    async fn test_ws_framed_stream_split_concurrent_backpressure() {
++        sodiumoxide::init().expect("failed to initialize sodiumoxide");
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let (client_tcp, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
++        let client_tcp = client_tcp.unwrap();
++        let (server_tcp, server_addr) = accepted.unwrap();
++
++        let mut client = ws_from_tcp(client_tcp, addr).await;
++        let server_ws =
++            WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(server_tcp), Role::Server, None)
++                .await;
++        let mut server = WsFramedStream {
++            stream: Either::Left(server_ws),
++            addr: server_addr,
++            encrypt: None,
++            send_timeout: 5_000,
++        };
++        let key = Key([0x33; sodiumoxide::crypto::secretbox::KEYBYTES]);
++        let t = KxTranscript {
++            initiator_pk: &[1u8; 32],
++            responder_pk: &[2u8; 32],
++            advertised: crate::tcp::KX_VERSION_LATEST,
++            picked: crate::tcp::KX_VERSION_LATEST,
++        };
++        client.set_key_split(key.clone(), true, &t).unwrap();
++        server.set_key_split(key, false, &t).unwrap();
++
++        let (mut c_reader, mut c_writer) = client.split();
++        let (mut s_reader, mut s_writer) = server.split();
++        c_writer.set_send_timeout(5_000);
++        s_writer.set_send_timeout(5_000);
++
++        const FRAMES: usize = 32;
++        const PAYLOAD_LEN: usize = 16 * 1024;
++        let payload = vec![0x5Au8; PAYLOAD_LEN];
++
++        let c_send = tokio::spawn({
++            let payload = payload.clone();
++            async move {
++                for i in 0..FRAMES {
++                    let mut frame = payload.clone();
++                    frame[0] = (i & 0xFF) as u8;
++                    c_writer.send_raw(frame).await.unwrap();
++                }
++            }
++        });
++        let s_send = tokio::spawn({
++            let payload = payload.clone();
++            async move {
++                for i in 0..FRAMES {
++                    let mut frame = payload.clone();
++                    frame[0] = (i & 0xFF) as u8;
++                    s_writer.send_raw(frame).await.unwrap();
++                }
++            }
++        });
++        let c_recv = tokio::spawn(async move {
++            for i in 0..FRAMES {
++                let got = c_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(got.len(), PAYLOAD_LEN);
++                assert_eq!(got[0], (i & 0xFF) as u8);
++            }
++        });
++        let s_recv = tokio::spawn(async move {
++            for i in 0..FRAMES {
++                let got = s_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(got.len(), PAYLOAD_LEN);
++                assert_eq!(got[0], (i & 0xFF) as u8);
++            }
++        });
++
++        let (r1, r2, r3, r4) = timeout(Duration::from_secs(10), async {
++            tokio::join!(c_send, s_send, c_recv, s_recv)
++        })
++        .await
++        .expect("ws split stream concurrent transfer timed out");
++        r1.unwrap();
++        r2.unwrap();
++        r3.unwrap();
++        r4.unwrap();
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn test_ws_framed_stream_split_waker_handoff_and_half_drop() {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let (client_tcp, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
++        let client_tcp = client_tcp.unwrap();
++        let (server_tcp, server_addr) = accepted.unwrap();
++
++        let client = ws_from_tcp(client_tcp, addr).await;
++        let server_ws =
++            WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(server_tcp), Role::Server, None)
++                .await;
++        let server = WsFramedStream {
++            stream: Either::Left(server_ws),
++            addr: server_addr,
++            encrypt: None,
++            send_timeout: 5_000,
++        };
++
++        let (mut c_reader, mut c_writer) = client.split();
++        let (mut s_reader, mut s_writer) = server.split();
++        c_writer.set_send_timeout(5_000);
++        s_writer.set_send_timeout(5_000);
++
++        // Drive server reader & writer concurrently on current_thread while client sends Ping + data
++        // and drops its writer half mid-session; verify reader wakes up and sees all frames.
++        const ROUNDS: usize = 24;
++        let payload = vec![0x7Au8; 8 * 1024];
++
++        let c_task = tokio::spawn({
++            let payload = payload.clone();
++            async move {
++                for i in 0..ROUNDS {
++                    let mut ping = Some(WsMessage::Ping(Bytes::from_static(b"ping")));
++                    let _ = futures::future::poll_fn(|cx| {
++                        let mut guard = c_writer.shared.lock().unwrap();
++                        if ping.is_some() {
++                            match Pin::new(&mut guard.stream).poll_ready(cx) {
++                                Poll::Pending => return Poll::Pending,
++                                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
++                                Poll::Ready(Ok(())) => {
++                                    let msg = ping.take().unwrap();
++                                    if let Err(e) = Pin::new(&mut guard.stream).start_send(msg) {
++                                        return Poll::Ready(Err(e));
++                                    }
++                                }
++                            }
++                        }
++                        Pin::new(&mut guard.stream).poll_flush(cx)
++                    })
++                    .await;
++                    let mut frame = payload.clone();
++                    frame[0] = i as u8;
++                    c_writer.send_raw(frame).await.unwrap();
++                    tokio::task::yield_now().await;
++                }
++                // Drop client writer while c_reader continues draining server responses.
++                drop(c_writer);
++                for i in 0..ROUNDS {
++                    let got = c_reader.next_timeout(5_000).await.unwrap().unwrap();
++                    assert_eq!(got[0], i as u8);
++                }
++            }
++        });
++
++        let s_read = tokio::spawn(async move {
++            for i in 0..ROUNDS {
++                let got = s_reader.next_timeout(5_000).await.unwrap().unwrap();
++                assert_eq!(got.len(), payload.len());
++                assert_eq!(got[0], i as u8);
++            }
++            drop(s_reader);
++        });
++
++        let s_write = tokio::spawn(async move {
++            for i in 0..ROUNDS {
++                s_writer.send_raw(vec![i as u8, 0xCC]).await.unwrap();
++                tokio::task::yield_now().await;
++            }
++            drop(s_writer);
++        });
++
++        let (r1, r2, r3) = timeout(Duration::from_secs(10), async {
++            tokio::join!(c_task, s_read, s_write)
++        })
++        .await
++        .expect("ws split waker handoff / half-drop deadlocked");
++        r1.unwrap();
++        r2.unwrap();
++        r3.unwrap();
++    }
  }
