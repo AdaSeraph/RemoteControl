@@ -219,6 +219,7 @@ mod win {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> Hwnd;
         fn PostMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> i32;
         fn PostQuitMessage(exit_code: i32);
+        fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
         fn PeekMessageW(
             msg: *mut Msg,
             hwnd: Hwnd,

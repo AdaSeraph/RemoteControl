@@ -3202,7 +3202,7 @@ index f66099d..08b6b2b 100644
          let view_only = self.get_toggle_option("view-only");
          if view_only {
 diff --git a/src/client/io_loop.rs b/src/client/io_loop.rs
-index 5fb8699..0af05f6 100644
+index 5fb8699..7ed7ebe 100644
 --- a/src/client/io_loop.rs
 +++ b/src/client/io_loop.rs
 @@ -49,10 +49,11 @@ use hbb_common::{
@@ -3815,54 +3815,83 @@ index 5fb8699..0af05f6 100644
                          }
                      }
                  }
-@@ -1068,16 +1439,17 @@ impl<T: InvokeUiSession> Remote<T> {
-                     if let Some(job) = get_job(id, &mut self.write_jobs) {
+@@ -1065,22 +1436,24 @@ impl<T: InvokeUiSession> Remote<T> {
+             }
+             Data::ResumeJob((id, is_remote)) => {
+                 if is_remote {
+-                    if let Some(job) = get_job(id, &mut self.write_jobs) {
++                    let send_msg = get_job(id, &mut self.write_jobs).map(|job| {
                          job.is_last_job = false;
                          job.is_resume = true;
 -                        allow_err!(
 -                            peer.send(&fs::new_send(
-+                        self.send_peer_msg(
-+                            fs::new_send(
-                                 id,
-                                 fs::JobType::Generic,
-                                 job.remote.clone(),
-                                 job.file_num,
+-                                id,
+-                                fs::JobType::Generic,
+-                                job.remote.clone(),
+-                                job.file_num,
 -                                job.show_hidden
 -                            ))
 -                            .await
 -                        );
-+                                job.show_hidden,
-+                            ),
-+                            peer,
++                        fs::new_send(
++                            id,
++                            fs::JobType::Generic,
++                            job.remote.clone(),
++                            job.file_num,
++                            job.show_hidden,
 +                        )
-+                        .await;
++                    });
++                    if let Some(msg) = send_msg {
++                        self.send_peer_msg(msg, peer).await;
                      }
                  } else {
-                     if let Some(job) = get_job(id, &mut self.read_jobs) {
-@@ -1095,16 +1467,17 @@ impl<T: InvokeUiSession> Remote<T> {
+-                    if let Some(job) = get_job(id, &mut self.read_jobs) {
++                    #[cfg(windows)]
++                    let peer_is_windows = self.handler.peer_platform() == "Windows";
++                    let receive_msg = get_job(id, &mut self.read_jobs).and_then(|job| {
+                         match &job.data_source {
+                             fs::DataSource::FilePath(_p) => {
+                                 job.is_last_job = false;
+@@ -1091,26 +1464,27 @@ impl<T: InvokeUiSession> Remote<T> {
+                                 #[cfg(windows)]
+                                 let mut files = job.files().clone();
+                                 #[cfg(windows)]
+-                                if self.handler.peer_platform() != "Windows" {
++                                if !peer_is_windows {
                                      // peer is not windows, need transform \ to /
                                      fs::transform_windows_path(&mut files);
                                  }
 -                                allow_err!(
 -                                    peer.send(&fs::new_receive(
-+                                self.send_peer_msg(
-+                                    fs::new_receive(
-                                         id,
-                                         job.remote.clone(),
-                                         job.file_num,
-                                         files,
-                                         job.total_size(),
+-                                        id,
+-                                        job.remote.clone(),
+-                                        job.file_num,
+-                                        files,
+-                                        job.total_size(),
 -                                    ))
 -                                    .await
 -                                );
-+                                    ),
-+                                    peer,
-+                                )
-+                                .await;
++                                Some(fs::new_receive(
++                                    id,
++                                    job.remote.clone(),
++                                    job.file_num,
++                                    files,
++                                    job.total_size(),
++                                ))
                              }
                              fs::DataSource::MemoryCursor(_) => {
                                  // unreachable!()
-@@ -1169,7 +1542,7 @@ impl<T: InvokeUiSession> Remote<T> {
+                                 log::error!("Resume job with memory cursor");
++                                None
+                             }
+                         }
++                    });
++                    if let Some(msg) = receive_msg {
++                        self.send_peer_msg(msg, peer).await;
+                     }
+                 }
+             }
+@@ -1169,7 +1543,7 @@ impl<T: InvokeUiSession> Remote<T> {
                          job.confirm(&req).await;
                          file_action.set_send_confirm(req);
                          msg.set_file_action(file_action);
@@ -3871,7 +3900,7 @@ index 5fb8699..0af05f6 100644
                      }
                  }
              }
-@@ -1185,7 +1558,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1185,7 +1559,7 @@ impl<T: InvokeUiSession> Remote<T> {
                          ..Default::default()
                      });
                      msg_out.set_file_action(file_action);
@@ -3880,7 +3909,7 @@ index 5fb8699..0af05f6 100644
                      self.remove_jobs
                          .insert(id, RemoveJob::new(Vec::new(), path, sep, is_remote));
                  } else {
-@@ -1234,7 +1607,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1234,7 +1608,7 @@ impl<T: InvokeUiSession> Remote<T> {
                      ..Default::default()
                  });
                  msg_out.set_file_action(file_action);
@@ -3889,7 +3918,7 @@ index 5fb8699..0af05f6 100644
              }
              Data::RemoveFile((id, path, file_num, is_remote)) => {
                  if is_remote {
-@@ -1247,7 +1620,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1247,7 +1621,7 @@ impl<T: InvokeUiSession> Remote<T> {
                          ..Default::default()
                      });
                      msg_out.set_file_action(file_action);
@@ -3898,7 +3927,7 @@ index 5fb8699..0af05f6 100644
                  } else {
                      #[cfg(target_os = "android")]
                      let result = if fs::android::is_path(path.as_ref()) {
-@@ -1280,7 +1653,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1280,7 +1654,7 @@ impl<T: InvokeUiSession> Remote<T> {
                          ..Default::default()
                      });
                      msg_out.set_file_action(file_action);
@@ -3907,7 +3936,7 @@ index 5fb8699..0af05f6 100644
                  } else {
                      #[cfg(target_os = "android")]
                      let result = if fs::android::is_path(path.as_ref()) {
-@@ -1314,7 +1687,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1314,7 +1688,7 @@ impl<T: InvokeUiSession> Remote<T> {
                          ..Default::default()
                      });
                      msg_out.set_file_action(file_action);
@@ -3916,7 +3945,7 @@ index 5fb8699..0af05f6 100644
                  } else {
                      #[cfg(target_os = "android")]
                      let err = if fs::android::is_path(path.as_ref()) {
-@@ -1345,7 +1718,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1345,7 +1719,7 @@ impl<T: InvokeUiSession> Remote<T> {
                  misc.set_elevation_request(request);
                  let mut msg = Message::new();
                  msg.set_misc(misc);
@@ -3925,7 +3954,7 @@ index 5fb8699..0af05f6 100644
                  self.elevation_requested = true;
              }
              Data::ElevateWithLogon(username, password) => {
-@@ -1359,7 +1732,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1359,7 +1733,7 @@ impl<T: InvokeUiSession> Remote<T> {
                  misc.set_elevation_request(request);
                  let mut msg = Message::new();
                  msg.set_misc(misc);
@@ -3934,7 +3963,7 @@ index 5fb8699..0af05f6 100644
                  self.elevation_requested = true;
              }
              Data::NewVoiceCall => {
-@@ -1369,7 +1742,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1369,7 +1743,7 @@ impl<T: InvokeUiSession> Remote<T> {
                      NonZeroI64::new(msg.voice_call_request().req_timestamp)
                          .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                  );
@@ -3943,7 +3972,7 @@ index 5fb8699..0af05f6 100644
                  self.handler.on_voice_call_waiting();
              }
              Data::CloseVoiceCall => {
-@@ -1377,7 +1750,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1377,7 +1751,7 @@ impl<T: InvokeUiSession> Remote<T> {
                  let msg = new_voice_call_request(false);
                  self.handler
                      .on_voice_call_closed("Closed manually by the peer");
@@ -3952,7 +3981,7 @@ index 5fb8699..0af05f6 100644
              }
              Data::ResetDecoder(display) => match display {
                  Some(display) => {
-@@ -1398,7 +1771,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1398,7 +1772,7 @@ impl<T: InvokeUiSession> Remote<T> {
                      sid,
                      ..Default::default()
                  });
@@ -3961,7 +3990,7 @@ index 5fb8699..0af05f6 100644
              }
              _ => {}
          }
-@@ -1460,7 +1833,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1460,7 +1834,7 @@ impl<T: InvokeUiSession> Remote<T> {
              ..Default::default()
          });
          msg_out.set_file_action(file_action);
@@ -3970,7 +3999,7 @@ index 5fb8699..0af05f6 100644
          if let Some(job) = fs::remove_job(id, &mut self.write_jobs) {
              #[cfg(target_os = "android")]
              let mut job = job;
-@@ -1496,15 +1869,14 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1496,15 +1870,14 @@ impl<T: InvokeUiSession> Remote<T> {
          true
      }
  
@@ -3988,7 +4017,7 @@ index 5fb8699..0af05f6 100644
          for d in displays.split(',') {
              if let Ok(index) = d.parse::<i32>() {
                  let mut misc = Misc::new();
-@@ -1515,25 +1887,33 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1515,25 +1888,33 @@ impl<T: InvokeUiSession> Remote<T> {
                  });
                  let mut msg_out = Message::new();
                  msg_out.set_misc(misc);
@@ -4032,7 +4061,7 @@ index 5fb8699..0af05f6 100644
              let mut misc = Misc::new();
              misc.set_toggle_privacy_mode(TogglePrivacyMode {
                  impl_key,
-@@ -1542,7 +1922,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1542,7 +1923,7 @@ impl<T: InvokeUiSession> Remote<T> {
              });
              let mut msg_out = Message::new();
              msg_out.set_misc(misc);
@@ -4041,7 +4070,7 @@ index 5fb8699..0af05f6 100644
          }
      }
  
-@@ -1652,7 +2032,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -1652,7 +2033,7 @@ impl<T: InvokeUiSession> Remote<T> {
                  let mut msg = Message::new();
                  msg.set_misc(misc);
                  // Send inline so a queued manual FPS update is applied after this decision.
@@ -4050,7 +4079,7 @@ index 5fb8699..0af05f6 100644
                  log::info!("Set fps to {}", auto_fps);
                  self.last_auto_fps = Some(auto_fps);
              }
-@@ -2057,7 +2437,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2057,7 +2438,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                  };
                                                  job.confirm(&req).await;
                                                  let msg = new_send_confirm(req);
@@ -4059,7 +4088,7 @@ index 5fb8699..0af05f6 100644
                                              } else {
                                                  self.handler.override_file_confirm(
                                                      digest.id,
-@@ -2112,7 +2492,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2112,7 +2493,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                          };
                                                          job.confirm(&req).await;
                                                          let msg = new_send_confirm(req);
@@ -4068,7 +4097,7 @@ index 5fb8699..0af05f6 100644
                                                      }
                                                      DigestCheckResult::NeedConfirm(digest) => {
                                                          let mut overwrite_strategy =
-@@ -2140,7 +2520,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2140,7 +2521,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                                  };
                                                              job.confirm(&req).await;
                                                              let msg = new_send_confirm(req);
@@ -4077,7 +4106,7 @@ index 5fb8699..0af05f6 100644
                                                          } else {
                                                              self.handler.override_file_confirm(
                                                                  digest.id,
-@@ -2160,7 +2540,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2160,7 +2541,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                      };
                                                          // This did not approve replacing an existing local file.
                                                          let msg = new_send_confirm(req);
@@ -4086,7 +4115,7 @@ index 5fb8699..0af05f6 100644
                                                      }
                                                  },
                                                  Err(err) => {
-@@ -2841,6 +3221,15 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2841,6 +3222,15 @@ impl<T: InvokeUiSession> Remote<T> {
              log::warn!("failed to decode cliprdr msg from server peer");
              return;
          };
@@ -4102,7 +4131,7 @@ index 5fb8699..0af05f6 100644
  
          let is_stopping_allowed = clip.is_beginning_message();
          let file_transfer_enabled = self.handler.is_file_clipboard_required();
-@@ -2902,7 +3291,7 @@ impl<T: InvokeUiSession> Remote<T> {
+@@ -2902,7 +3292,7 @@ impl<T: InvokeUiSession> Remote<T> {
                  }
  
                  for msg in out_msgs.into_iter() {
@@ -5922,7 +5951,7 @@ index c331cd5..823a838 100644
  #[cfg(target_os = "linux")]
  mod tests {
 diff --git a/src/server/connection.rs b/src/server/connection.rs
-index d095d01..9e37ed4 100644
+index d095d01..4e1152d 100644
 --- a/src/server/connection.rs
 +++ b/src/server/connection.rs
 @@ -37,10 +37,12 @@ use hbb_common::{
@@ -6261,7 +6290,7 @@ index d095d01..9e37ed4 100644
      inner: ConnInner,
      display_idx: usize,
 -    stream: &'a mut Stream,
-+    reader: StreamReader,
++    reader: Option<StreamReader>,
 +    outbound: ServerOutbound,
 +    write_failed: Option<String>,
      server: super::ServerPtrWeak,
@@ -6345,7 +6374,7 @@ index d095d01..9e37ed4 100644
              // with the primary index returned with the refreshed display snapshot.
              display_idx: 0,
 -            stream,
-+            reader,
++            reader: Some(reader),
 +            outbound,
 +            write_failed: None,
              server,
@@ -6466,7 +6495,7 @@ index d095d01..9e37ed4 100644
                                  }
                              }
                          }
-@@ -1092,7 +1431,32 @@ impl Connection<'_> {
+@@ -1092,7 +1431,37 @@ impl Connection<'_> {
                          _ => {}
                      }
                  },
@@ -6496,11 +6525,16 @@ index d095d01..9e37ed4 100644
 +                        _ => {}
 +                    }
 +                },
-+                res = conn.reader.next() => {
++                res = async {
++                    match conn.reader.as_mut() {
++                        Some(reader) => reader.next().await,
++                        None => None,
++                    }
++                } => {
                      if let Some(res) = res {
                          match res {
                              Err(err) => {
-@@ -1122,15 +1486,22 @@ impl Connection<'_> {
+@@ -1122,15 +1491,22 @@ impl Connection<'_> {
                      }
                  },
                  _ = conn.file_timer.tick() => {
@@ -6526,7 +6560,7 @@ index d095d01..9e37ed4 100644
                                  conn.on_close(&err.to_string(), false).await;
                                  break;
                              }
-@@ -1153,7 +1524,7 @@ impl Connection<'_> {
+@@ -1153,7 +1529,7 @@ impl Connection<'_> {
                              video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                          }
                      }
@@ -6535,7 +6569,7 @@ index d095d01..9e37ed4 100644
                          conn.on_close(&err.to_string(), false).await;
                          break;
                      }
-@@ -1203,7 +1574,8 @@ impl Connection<'_> {
+@@ -1203,7 +1579,8 @@ impl Connection<'_> {
                          Some(message::Union::MultiClipboards(_multi_clipboards)) => {
                              #[cfg(not(target_os = "ios"))]
                              if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
@@ -6545,7 +6579,7 @@ index d095d01..9e37ed4 100644
                                      conn.on_close(&err.to_string(), false).await;
                                      break;
                                  }
-@@ -1213,8 +1585,8 @@ impl Connection<'_> {
+@@ -1213,8 +1590,8 @@ impl Connection<'_> {
                          _ => {}
                      }
  
@@ -6556,7 +6590,7 @@ index d095d01..9e37ed4 100644
                          conn.on_close(&err.to_string(), false).await;
                          break;
                      }
-@@ -1269,6 +1641,22 @@ impl Connection<'_> {
+@@ -1269,6 +1646,22 @@ impl Connection<'_> {
                      conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                      #[cfg(feature = "hwcodec")]
                      conn.update_supported_encoding();
@@ -6579,7 +6613,7 @@ index d095d01..9e37ed4 100644
                  }
                  _ = test_delay_timer.tick() => {
                      if last_recv_time.elapsed() >= SEC30 {
-@@ -1292,7 +1680,7 @@ impl Connection<'_> {
+@@ -1292,7 +1685,7 @@ impl Connection<'_> {
                          }
                      }
                  }
@@ -6588,7 +6622,7 @@ index d095d01..9e37ed4 100644
                      Some(_clip) => {
                          #[cfg(feature = "unix-file-copy-paste")]
                          if crate::is_support_file_copy_paste(&conn.lr.version)
-@@ -1318,7 +1706,15 @@ impl Connection<'_> {
+@@ -1318,7 +1711,15 @@ impl Connection<'_> {
              }
          }
          video_service::notify_video_frame_fetched_by_conn_id(id, None);
@@ -6605,21 +6639,25 @@ index d095d01..9e37ed4 100644
              conn.on_close(&err.to_string(), false).await;
              raii::AuthedConnID::check_remove_session(conn.inner.id(), conn.session_key());
          }
-@@ -1335,11 +1731,11 @@ impl Connection<'_> {
+@@ -1334,12 +1735,15 @@ impl Connection<'_> {
+         }
          conn.on_close("End", true).await;
          log::info!("#{} connection loop exited", id);
++        let reader = conn.reader.take();
          let close_timeout = if conn.sent_final_message {
 -            peer_close_timeout(conn.stream, is_kcp, manual_disconnect, conn.authorized)
-+            peer_close_timeout_reader(&conn.reader, is_kcp, manual_disconnect, conn.authorized)
++            reader.as_ref().and_then(|r| {
++                peer_close_timeout_reader(r, is_kcp, manual_disconnect, conn.authorized)
++            })
          } else {
              None
          };
 -        (close_timeout, conn.unauthorized_id.take())
-+        (close_timeout, conn.unauthorized_id.take(), Some(conn.reader))
++        (close_timeout, conn.unauthorized_id.take(), reader)
      }
  
      #[cfg(not(any(target_os = "android", target_os = "ios")))]
-@@ -1431,11 +1827,15 @@ impl Connection<'_> {
+@@ -1431,11 +1835,19 @@ impl Connection<'_> {
      async fn try_port_forward_loop(
          &mut self,
          rx_from_cm: &mut mpsc::UnboundedReceiver<Data>,
@@ -6631,12 +6669,16 @@ index d095d01..9e37ed4 100644
 +                .ok_or_else(|| hbb_common::anyhow::anyhow!("Outbound writer closed before port forward"))?;
              log::info!("Running port forwarding loop");
 -            self.stream.set_raw();
-+            self.reader.set_raw();
++            if let Some(reader) = self.reader.as_mut() {
++                reader.set_raw();
++            } else {
++                bail!("Inbound reader closed before port forward");
++            }
 +            writer.set_raw();
              let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
              loop {
                  tokio::select! {
-@@ -1461,12 +1861,12 @@ impl Connection<'_> {
+@@ -1461,12 +1873,17 @@ impl Connection<'_> {
                      res = forward.next() => {
                          if let Some(res) = res {
                              last_recv_time = Instant::now();
@@ -6647,32 +6689,40 @@ index d095d01..9e37ed4 100644
                          }
                      },
 -                    res = self.stream.next() => {
-+                    res = self.reader.next() => {
++                    res = async {
++                        match self.reader.as_mut() {
++                            Some(reader) => reader.next().await,
++                            None => None,
++                        }
++                    } => {
                          if let Some(res) = res {
                              last_recv_time = Instant::now();
                              timeout(SEND_TIMEOUT_OTHER, forward.send(res?)).await??;
-@@ -1899,7 +2299,10 @@ impl Connection<'_> {
+@@ -1899,7 +2316,11 @@ impl Connection<'_> {
              return true;
          };
          if pf.multiplex {
 -            crate::port_forward_mux::cap_packet_size(self.stream);
-+            if self.reader.is_tcp() {
-+                self.reader
-+                    .set_max_packet_length(crate::port_forward_mux::MAX_PACKET);
++            if let Some(reader) = self.reader.as_mut() {
++                if reader.is_tcp() {
++                    reader.set_max_packet_length(crate::port_forward_mux::MAX_PACKET);
++                }
 +            }
              // `inner.tx` is set for the connection's whole life; `None` here is
              // unreachable, and refusing the login is the only honest answer.
              self.port_forward_mux = self.inner.tx.clone().map(|tx| {
-@@ -1992,7 +2395,7 @@ impl Connection<'_> {
+@@ -1992,7 +2413,9 @@ impl Connection<'_> {
          // Lifted here rather than below with the rest of authorization: a multiplexed tunnel
          // narrows it again for its own framing (`port_forward_mux::cap_packet_size`), so that
          // call has to come after this one, not before.
 -        self.stream.set_max_packet_length(usize::MAX);
-+        self.reader.set_max_packet_length(usize::MAX);
++        if let Some(reader) = self.reader.as_mut() {
++            reader.set_max_packet_length(usize::MAX);
++        }
          if !self.connect_port_forward_if_needed().await {
              return false;
          }
-@@ -2319,6 +2722,14 @@ impl Connection<'_> {
+@@ -2319,6 +2742,14 @@ impl Connection<'_> {
          let mut msg_out = Message::new();
          msg_out.set_login_response(res);
          self.send(msg_out).await;
@@ -6687,7 +6737,7 @@ index d095d01..9e37ed4 100644
          self.update_scoped_login_options().await;
          if let Some((dir, show_hidden)) = self.file_transfer.clone() {
              self.keyboard = false;
-@@ -2564,9 +2975,9 @@ impl Connection<'_> {
+@@ -2564,9 +2995,9 @@ impl Connection<'_> {
  
      /// For the last message before the connection closes, so WebRTC and KCP get to deliver it.
      async fn send_before_close(&mut self, msg: Message) {
@@ -6699,7 +6749,7 @@ index d095d01..9e37ed4 100644
          }
      }
  
-@@ -3006,10 +3417,16 @@ impl Connection<'_> {
+@@ -3006,10 +3437,16 @@ impl Connection<'_> {
      #[cfg(not(any(target_os = "android", target_os = "ios")))]
      fn try_start_cm_ipc(&mut self) {
          if let Some(p) = self.start_cm_ipc_para.take() {
@@ -6717,7 +6767,7 @@ index d095d01..9e37ed4 100644
                      log::warn!("ipc to connection manager exit: {}", err);
                      // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
                      #[cfg(windows)]
-@@ -3125,7 +3542,7 @@ impl Connection<'_> {
+@@ -3125,7 +3562,7 @@ impl Connection<'_> {
                  }
              }
  
@@ -6726,7 +6776,7 @@ index d095d01..9e37ed4 100644
                  if self.file_transfer.is_some()
                      || self.terminal
                      || matches!(self.lr.union, Some(login_request::Union::PortForward(_)))
-@@ -3607,6 +4024,15 @@ impl Connection<'_> {
+@@ -3607,6 +4044,15 @@ impl Connection<'_> {
                      {
                          // One-way file transfer: never serve this side's clipboard files to the peer.
                      } else if let Some(clip) = msg_2_clip(clip) {
@@ -6742,7 +6792,7 @@ index d095d01..9e37ed4 100644
                          #[cfg(target_os = "windows")]
                          {
                              self.send_to_cm(ipc::Data::ClipboardFile(clip));
-@@ -3972,6 +4398,10 @@ impl Connection<'_> {
+@@ -3972,6 +4418,10 @@ impl Connection<'_> {
                              Some(file_action::Union::Cancel(c)) => {
                                  self.send_fs(ipc::FS::CancelWrite { id: c.id });
                                  let _ = self.cm_read_job_ids.remove(&c.id);
@@ -6753,7 +6803,7 @@ index d095d01..9e37ed4 100644
                                  self.send_fs(ipc::FS::CancelRead {
                                      id: c.id,
                                      conn_id: self.inner.id(),
-@@ -4988,6 +5418,83 @@ impl Connection<'_> {
+@@ -4988,6 +5438,83 @@ impl Connection<'_> {
      }
  
      async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
@@ -6837,7 +6887,7 @@ index d095d01..9e37ed4 100644
          if t.on {
              self.turn_on_privacy(t.impl_key).await;
          } else {
-@@ -5546,6 +6053,10 @@ impl Connection<'_> {
+@@ -5546,6 +6073,10 @@ impl Connection<'_> {
              return;
          }
          self.closed = true;
@@ -6848,7 +6898,7 @@ index d095d01..9e37ed4 100644
          #[cfg(windows)]
          self.privacy_preparation.take();
          // If voice A,B -> C, and A,B has voice call
-@@ -5594,9 +6105,9 @@ impl Connection<'_> {
+@@ -5594,9 +6125,9 @@ impl Connection<'_> {
          }
          let mut msg_out = Message::new();
          msg_out.set_misc(misc);
@@ -6860,7 +6910,7 @@ index d095d01..9e37ed4 100644
          }
          raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
      }
-@@ -5909,7 +6420,14 @@ impl Connection<'_> {
+@@ -5909,7 +6440,14 @@ impl Connection<'_> {
  
      #[inline]
      async fn send(&mut self, msg: Message) {
@@ -6876,7 +6926,7 @@ index d095d01..9e37ed4 100644
      }
  
      pub fn alive_conns() -> Vec<i32> {
-@@ -6493,13 +7011,18 @@ impl Connection<'_> {
+@@ -6493,13 +7031,18 @@ impl Connection<'_> {
                  && crate::get_builtin_option(OPTION_ONE_WAY_FILE_TRANSFER) == "Y"
              {
                  // If one way file transfer is enabled, don't send clipboard file to client
@@ -6901,7 +6951,7 @@ index d095d01..9e37ed4 100644
              }
          }
      }
-@@ -6652,6 +7175,7 @@ pub fn claim_pending_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
+@@ -6652,6 +7195,7 @@ pub fn claim_pending_switch_sides_uuid(id: &str, uuid: &uuid::Uuid) -> bool {
  async fn start_ipc(
      mut rx_to_cm: mpsc::UnboundedReceiver<ipc::Data>,
      tx_from_cm: mpsc::UnboundedSender<ipc::Data>,
@@ -6909,7 +6959,7 @@ index d095d01..9e37ed4 100644
  ) -> ResultType<()> {
      use hbb_common::anyhow::anyhow;
  
-@@ -6666,6 +7190,9 @@ async fn start_ipc(
+@@ -6666,6 +7210,9 @@ async fn start_ipc(
          stream = Some(s);
      }
      if stream.is_none() {
@@ -6919,7 +6969,7 @@ index d095d01..9e37ed4 100644
          let args = vec!["--cm"];
          let run_done;
          if crate::platform::is_root() {
-@@ -6737,7 +7264,7 @@ async fn start_ipc(
+@@ -6737,7 +7284,7 @@ async fn start_ipc(
                              // zero-length frames. This mirrors the WriteBlock pattern below.
                              ipc::Data::FileBlockFromCM { id, file_num, data: _, compressed, conn_id } => {
                                  let raw_data = stream.next_raw().await?;
@@ -6928,7 +6978,7 @@ index d095d01..9e37ed4 100644
                                      id,
                                      file_num,
                                      data: raw_data.into(),
-@@ -6745,6 +7272,11 @@ async fn start_ipc(
+@@ -6745,6 +7292,11 @@ async fn start_ipc(
                                      conn_id,
                                  })?;
                              }
@@ -6940,7 +6990,7 @@ index d095d01..9e37ed4 100644
                              _ => {
                                  tx_from_cm.send(data)?;
                              }
-@@ -7006,7 +7538,7 @@ impl Default for PortableState {
+@@ -7006,7 +7558,7 @@ impl Default for PortableState {
      }
  }
  
@@ -6949,6 +6999,19 @@ index d095d01..9e37ed4 100644
      fn drop(&mut self) {
          #[cfg(not(any(target_os = "android", target_os = "ios")))]
          self.release_pressed_modifiers();
+diff --git a/src/server/connection/trusted_devices.rs b/src/server/connection/trusted_devices.rs
+index aa4344d..8126938 100644
+--- a/src/server/connection/trusted_devices.rs
++++ b/src/server/connection/trusted_devices.rs
+@@ -6,7 +6,7 @@ use crate::trusted_devices::{
+ };
+ use base::message_proto::LoginResponse;
+ 
+-impl Connection<'_> {
++impl Connection {
+     pub(super) async fn begin_trusted_device(&mut self) -> bool {
+         if self.conn_audit_primary_auth != ConnAuditPrimaryAuth::PermanentPassword
+             || (!self.stream.is_secured() && !crate::common::is_direct_ip_access(&self.lr.username))
 diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
 index 96ffa63..2ff1067 100644
 --- a/src/server/video_qos.rs
