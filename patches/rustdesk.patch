@@ -4785,19 +4785,21 @@ index 6969ace..a901568 100644
      if let Some(session) = sessions::get_session_by_session_id(&session_id) {
          session.request_init_msgs(display);
 diff --git a/src/ipc.rs b/src/ipc.rs
-index 16e8590..2006640 100644
+index 16e8590..c1ef572 100644
 --- a/src/ipc.rs
 +++ b/src/ipc.rs
-@@ -60,6 +60,8 @@ use hbb_common::{
+@@ -60,6 +60,10 @@ use hbb_common::{
  };
  use base::config::keys::{self, OPTION_ALLOW_WEBSOCKET};
  #[cfg(windows)]
++pub(crate) use ipc_auth::authorize_windows_cm_ipc_connection;
++#[cfg(windows)]
 +pub(crate) use ipc_auth::authorize_windows_main_ipc_connection;
 +#[cfg(windows)]
  pub(crate) use ipc_auth::authorize_windows_portable_service_ipc_connection;
  #[cfg(windows)]
  pub(crate) use ipc_auth::ensure_peer_executable_matches_current_by_pid_opt;
-@@ -72,10 +74,7 @@ use ipc_auth::{
+@@ -72,10 +76,7 @@ use ipc_auth::{
  #[cfg(target_os = "macos")]
  use ipc_auth::authorize_user_server_process;
  #[cfg(windows)]
@@ -4809,7 +4811,7 @@ index 16e8590..2006640 100644
  #[cfg(target_os = "linux")]
  pub(crate) use ipc_auth::{
      ensure_peer_executable_matches_current_by_fd, is_allowed_service_peer_uid,
-@@ -383,6 +382,18 @@ pub enum Data {
+@@ -383,6 +384,18 @@ pub enum Data {
      MouseMoveTime(i64),
      Authorize,
      Close,
@@ -4828,7 +4830,7 @@ index 16e8590..2006640 100644
      #[cfg(windows)]
      SAS,
      UserSid(Option<u32>),
-@@ -433,6 +444,7 @@ pub enum Data {
+@@ -433,6 +446,7 @@ pub enum Data {
      #[cfg(windows)]
      SyncWinCpuUsage(Option<f64>),
      FileTransferLog((String, String)),
@@ -4836,7 +4838,7 @@ index 16e8590..2006640 100644
      #[cfg(windows)]
      ControlledSessionCount(usize),
      CmErr(String),
-@@ -746,7 +758,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
+@@ -746,7 +760,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
          {
              if postfix == "_portable_service" {
                  portable_service_listener_security_attributes()
@@ -4845,7 +4847,7 @@ index 16e8590..2006640 100644
                  ipc_windows::listener_security_attributes()
              } else {
                  Ok(SecurityAttributes::empty())
-@@ -762,7 +774,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
+@@ -762,7 +776,7 @@ pub async fn new_listener(postfix: &str) -> ResultType<Incoming> {
          Err(err) => {
              log::error!("Failed to set ipc{} security: {}", postfix, err);
              #[cfg(windows)]
@@ -4854,7 +4856,7 @@ index 16e8590..2006640 100644
                  // Protected endpoints must not start with default ACLs.
                  return Err(err.into());
              }
-@@ -1587,7 +1599,7 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
+@@ -1587,7 +1601,7 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
  
  pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
      #[cfg(windows)]
@@ -4864,7 +4866,7 @@ index 16e8590..2006640 100644
              timeout(
                  ms_timeout,
 diff --git a/src/ipc/auth.rs b/src/ipc/auth.rs
-index 3266e8d..a6eaf26 100644
+index 3266e8d..4480637 100644
 --- a/src/ipc/auth.rs
 +++ b/src/ipc/auth.rs
 @@ -34,6 +34,18 @@ pub(crate) fn is_windows_main_or_service_ipc(postfix: &str) -> bool {
@@ -4886,10 +4888,449 @@ index 3266e8d..a6eaf26 100644
  #[cfg(windows)]
  #[inline]
  pub(crate) fn portable_service_listener_security_attributes() -> io::Result<SecurityAttributes> {
-@@ -956,6 +968,21 @@ mod tests {
+@@ -651,6 +663,362 @@ pub(crate) fn authorize_user_server_process(
+     paths_refer_to_same_file(&peer_exe, &expected_path)
+ }
+ 
++#[cfg(windows)]
++fn is_access_denied_error(err: &anyhow::Error) -> bool {
++    if err.chain().any(|cause| {
++        cause
++            .downcast_ref::<io::Error>()
++            .is_some_and(|e| e.raw_os_error() == Some(5) || e.kind() == io::ErrorKind::PermissionDenied)
++    }) {
++        return true;
++    }
++    let msg = err.to_string();
++    msg.contains("0x80070005") || msg.contains("os error 5")
++}
++
++#[cfg(windows)]
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct PipeClientTokenInfo {
++    is_system: bool,
++    is_elevated: bool,
++    session_id: Option<u32>,
++    user_sid: Option<String>,
++}
++
++#[cfg(windows)]
++fn is_allowed_windows_cm_token_peer(
++    token: &PipeClientTokenInfo,
++    server_session_id: Option<u32>,
++    current_user_sid: Option<&str>,
++    exe_verified: bool,
++    exe_access_denied: bool,
++) -> bool {
++    if token.is_system {
++        return true;
++    }
++    if token.session_id.is_some() && token.session_id == server_session_id && exe_verified {
++        return true;
++    }
++    let same_user = matches!(
++        (token.user_sid.as_deref(), current_user_sid),
++        (Some(peer), Some(cur)) if peer == cur
++    );
++    if token.is_elevated && same_user && (exe_verified || exe_access_denied) {
++        return true;
++    }
++    false
++}
++
++#[cfg(windows)]
++mod win_cm_token {
++    use super::PipeClientTokenInfo;
++    use std::ffi::c_void;
++    use std::io;
++
++    const TOKEN_QUERY: u32 = 0x0008;
++    const TOKEN_USER_CLASS: u32 = 1;
++    const TOKEN_SESSION_ID_CLASS: u32 = 12;
++    const TOKEN_ELEVATION_CLASS: u32 = 20;
++    const WIN_LOCAL_SYSTEM_SID: i32 = 22;
++
++    #[repr(C)]
++    struct RawTokenUser {
++        sid: *mut c_void,
++        attributes: u32,
++    }
++
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn PeekNamedPipe(
++            named_pipe: *mut c_void,
++            buffer: *mut c_void,
++            buffer_size: u32,
++            bytes_read: *mut u32,
++            total_bytes_avail: *mut u32,
++            bytes_left_this_message: *mut u32,
++        ) -> i32;
++        fn GetCurrentThread() -> *mut c_void;
++        fn CloseHandle(handle: *mut c_void) -> i32;
++        fn LocalFree(mem: *mut c_void) -> *mut c_void;
++    }
++
++    #[link(name = "advapi32")]
++    extern "system" {
++        fn ImpersonateNamedPipeClient(named_pipe: *mut c_void) -> i32;
++        fn RevertToSelf() -> i32;
++        fn OpenThreadToken(
++            thread_handle: *mut c_void,
++            desired_access: u32,
++            open_as_self: i32,
++            token_handle: *mut *mut c_void,
++        ) -> i32;
++        fn GetTokenInformation(
++            token_handle: *mut c_void,
++            token_information_class: u32,
++            token_information: *mut c_void,
++            token_information_length: u32,
++            return_length: *mut u32,
++        ) -> i32;
++        fn IsWellKnownSid(sid: *mut c_void, well_known_sid_type: i32) -> i32;
++        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
++    }
++
++    struct RevertGuard;
++    impl Drop for RevertGuard {
++        fn drop(&mut self) {
++            unsafe {
++                let _ = RevertToSelf();
++            }
++        }
++    }
++
++    struct HandleGuard(*mut c_void);
++    impl Drop for HandleGuard {
++        fn drop(&mut self) {
++            if !self.0.is_null() {
++                unsafe {
++                    let _ = CloseHandle(self.0);
++                }
++            }
++        }
++    }
++
++    pub(super) fn peek_bytes_avail(raw_pipe: usize) -> Result<u32, io::Error> {
++        let mut avail = 0u32;
++        let ok = unsafe {
++            PeekNamedPipe(
++                raw_pipe as *mut c_void,
++                std::ptr::null_mut(),
++                0,
++                std::ptr::null_mut(),
++                &mut avail,
++                std::ptr::null_mut(),
++            )
++        };
++        if ok == 0 {
++            Err(io::Error::last_os_error())
++        } else {
++            Ok(avail)
++        }
++    }
++
++    unsafe fn sid_to_string(sid: *mut c_void) -> Option<String> {
++        let mut str_ptr: *mut u16 = std::ptr::null_mut();
++        if ConvertSidToStringSidW(sid, &mut str_ptr) == 0 || str_ptr.is_null() {
++            return None;
++        }
++        let mut len = 0usize;
++        while *str_ptr.add(len) != 0 && len < 256 {
++            len += 1;
++        }
++        let sid_str = String::from_utf16_lossy(std::slice::from_raw_parts(str_ptr, len));
++        let _ = LocalFree(str_ptr as *mut c_void);
++        Some(sid_str)
++    }
++
++    pub(super) fn query_pipe_client_token(raw_pipe: usize) -> Result<PipeClientTokenInfo, io::Error> {
++        // Must remain completely synchronous (no `.await`) while impersonating on a Tokio worker.
++        if unsafe { ImpersonateNamedPipeClient(raw_pipe as *mut c_void) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        let _revert = RevertGuard;
++
++        let mut token: *mut c_void = std::ptr::null_mut();
++        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
++            return Err(io::Error::last_os_error());
++        }
++        let _token = HandleGuard(token);
++
++        let mut needed = 0u32;
++        unsafe {
++            let _ = GetTokenInformation(
++                token,
++                TOKEN_USER_CLASS,
++                std::ptr::null_mut(),
++                0,
++                &mut needed,
++            );
++        }
++        if needed < std::mem::size_of::<RawTokenUser>() as u32 {
++            return Err(io::Error::last_os_error());
++        }
++        let mut buf = vec![0u64; ((needed as usize) + 7) / 8];
++        if unsafe {
++            GetTokenInformation(
++                token,
++                TOKEN_USER_CLASS,
++                buf.as_mut_ptr() as *mut c_void,
++                needed,
++                &mut needed,
++            )
++        } == 0
++        {
++            return Err(io::Error::last_os_error());
++        }
++        let user = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const RawTokenUser) };
++        if user.sid.is_null() {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidData,
++                "Pipe client TokenUser SID is null",
++            ));
++        }
++        let is_system = unsafe { IsWellKnownSid(user.sid, WIN_LOCAL_SYSTEM_SID) } != 0;
++        let user_sid = unsafe { sid_to_string(user.sid) };
++
++        let mut elevation = 0u32;
++        let mut ret_len = 0u32;
++        let is_elevated = unsafe {
++            GetTokenInformation(
++                token,
++                TOKEN_ELEVATION_CLASS,
++                (&mut elevation as *mut u32) as *mut c_void,
++                std::mem::size_of::<u32>() as u32,
++                &mut ret_len,
++            ) != 0
++                && elevation != 0
++        };
++
++        let mut session_id_val = 0u32;
++        let session_id = unsafe {
++            if GetTokenInformation(
++                token,
++                TOKEN_SESSION_ID_CLASS,
++                (&mut session_id_val as *mut u32) as *mut c_void,
++                std::mem::size_of::<u32>() as u32,
++                &mut ret_len,
++            ) != 0
++            {
++                Some(session_id_val)
++            } else {
++                None
++            }
++        };
++
++        Ok(PipeClientTokenInfo {
++            is_system,
++            is_elevated,
++            session_id,
++            user_sid,
++        })
++    }
++}
++
++/// Authorizes an incoming `_cm` named-pipe client on Windows.
++///
++/// In installed service mode, `--server` runs as `LocalSystem` while the embedded
++/// single-window CM lives inside the non-elevated desktop user's main window process.
++/// Opening the `SYSTEM` peer PID with `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`
++/// fails with `ERROR_ACCESS_DENIED (0x80070005)`. When the PID-based fast path cannot
++/// verify the peer, wait briefly (via non-consuming `PeekNamedPipe`) for the client's
++/// first frame so `ImpersonateNamedPipeClient` can inspect the kernel-verified token
++/// (`SecurityIdentification`) directly without `OpenProcess` or privilege escalation.
++#[cfg(windows)]
++pub(crate) async fn authorize_windows_cm_ipc_connection(
++    stream: &Connection,
++    postfix: &str,
++) -> bool {
++    let (
++        authorized,
++        peer_pid,
++        peer_session_id,
++        server_session_id,
++        peer_is_system,
++        peer_is_elevated,
++    ) = stream.server_authorization_status();
++    let exe_res = ensure_peer_executable_matches_current_by_pid_opt(peer_pid, postfix);
++    if authorized && exe_res.is_ok() {
++        return true;
++    }
++
++    let raw_pipe = stream.inner.get_ref().as_raw_handle() as usize;
++    if raw_pipe == 0 {
++        log_rejected_windows_ipc_connection(
++            postfix,
++            peer_pid,
++            peer_session_id,
++            server_session_id,
++            peer_is_system,
++            peer_is_elevated,
++        );
++        return false;
++    }
++
++    let exe_verified = exe_res.is_ok();
++    let exe_access_denied = exe_res
++        .as_ref()
++        .err()
++        .is_some_and(is_access_denied_error);
++    let current_user_sid = crate::platform::windows::current_process_user_sid_string().ok();
++
++    let wait_start = std::time::Instant::now();
++    let token_res = loop {
++        match win_cm_token::peek_bytes_avail(raw_pipe) {
++            Ok(avail) if avail > 0 => {
++                break win_cm_token::query_pipe_client_token(raw_pipe);
++            }
++            Ok(_) => {
++                if wait_start.elapsed() >= std::time::Duration::from_secs(5) {
++                    break Err(io::Error::new(
++                        io::ErrorKind::TimedOut,
++                        "Timed out waiting for first _cm IPC byte before token verification",
++                    ));
++                }
++                hbb_common::tokio::time::sleep(std::time::Duration::from_millis(10)).await;
++            }
++            Err(err) => break Err(err),
++        }
++    };
++
++    match token_res {
++        Ok(token) => {
++            if is_allowed_windows_cm_token_peer(
++                &token,
++                server_session_id,
++                current_user_sid.as_deref(),
++                exe_verified,
++                exe_access_denied,
++            ) {
++                if token.is_system {
++                    log::debug!(
++                        "Authorized SYSTEM client on ipc channel '{}' via pipe token (peer_pid={:?})",
++                        postfix,
++                        peer_pid
++                    );
++                }
++                return true;
++            }
++            log::warn!(
++                "Rejected unauthorized connection on ipc channel via pipe token: postfix={}, peer_pid={:?}, token_system={}, token_elevated={}, token_session={:?}, expected_session={:?}, exe_verified={}",
++                postfix,
++                peer_pid,
++                token.is_system,
++                token.is_elevated,
++                token.session_id,
++                server_session_id,
++                exe_verified
++            );
++            false
++        }
++        Err(err) => {
++            log::warn!(
++                "Failed pipe-token verification on ipc channel: postfix={}, peer_pid={:?}, err={}",
++                postfix,
++                peer_pid,
++                err
++            );
++            log_rejected_windows_ipc_connection(
++                postfix,
++                peer_pid,
++                peer_session_id,
++                server_session_id,
++                peer_is_system,
++                peer_is_elevated,
++            );
++            false
++        }
++    }
++}
++
+ #[cfg(windows)]
+ pub(crate) fn authorize_windows_main_ipc_connection(stream: &Connection, postfix: &str) -> bool {
+     let (
+@@ -956,6 +1324,97 @@ mod tests {
          ));
      }
  
++    #[test]
++    #[cfg(windows)]
++    fn test_windows_cm_token_peer_policy() {
++        use super::{is_allowed_windows_cm_token_peer, PipeClientTokenInfo};
++
++        let system_tok = PipeClientTokenInfo {
++            is_system: true,
++            is_elevated: true,
++            session_id: Some(1),
++            user_sid: Some("S-1-5-18".to_owned()),
++        };
++        assert!(is_allowed_windows_cm_token_peer(
++            &system_tok,
++            Some(1),
++            Some("S-1-5-21-100"),
++            false,
++            true
++        ));
++
++        let same_user_same_session = PipeClientTokenInfo {
++            is_system: false,
++            is_elevated: false,
++            session_id: Some(1),
++            user_sid: Some("S-1-5-21-100".to_owned()),
++        };
++        assert!(is_allowed_windows_cm_token_peer(
++            &same_user_same_session,
++            Some(1),
++            Some("S-1-5-21-100"),
++            true,
++            false
++        ));
++        assert!(!is_allowed_windows_cm_token_peer(
++            &same_user_same_session,
++            Some(1),
++            Some("S-1-5-21-100"),
++            false,
++            true
++        ));
++
++        let same_user_elevated = PipeClientTokenInfo {
++            is_system: false,
++            is_elevated: true,
++            session_id: Some(1),
++            user_sid: Some("S-1-5-21-100".to_owned()),
++        };
++        assert!(is_allowed_windows_cm_token_peer(
++            &same_user_elevated,
++            Some(1),
++            Some("S-1-5-21-100"),
++            false,
++            true
++        ));
++        assert!(!is_allowed_windows_cm_token_peer(
++            &same_user_elevated,
++            Some(1),
++            Some("S-1-5-21-999"),
++            false,
++            true
++        ));
++
++        let other_session = PipeClientTokenInfo {
++            is_system: false,
++            is_elevated: false,
++            session_id: Some(2),
++            user_sid: Some("S-1-5-21-200".to_owned()),
++        };
++        assert!(!is_allowed_windows_cm_token_peer(
++            &other_session,
++            Some(1),
++            Some("S-1-5-21-100"),
++            true,
++            false
++        ));
++    }
++
 +    #[test]
 +    #[cfg(windows)]
 +    fn test_windows_cm_ipc_classification() {
@@ -5701,7 +6142,7 @@ index c8f865e..fec0530 100644
  const PRIVACY_WINDOW_WAIT_EXTRA_MONITOR_MILLIS: u128 = 500;
  const PRIVACY_WINDOW_POLL_INTERVAL_MILLIS: u64 = 100;
 diff --git a/src/server.rs b/src/server.rs
-index a25c9cb..028b1d4 100644
+index a25c9cb..554e28b 100644
 --- a/src/server.rs
 +++ b/src/server.rs
 @@ -86,6 +86,28 @@ pub mod printer_service;
@@ -5733,19 +6174,22 @@ index a25c9cb..028b1d4 100644
  #[derive(Clone, Default)]
  pub struct ConnectionMeta {
      pub control_permissions: Option<ControlPermissions>,
-@@ -408,13 +430,26 @@ async fn create_relay_connection_(
+@@ -408,13 +430,29 @@ async fn create_relay_connection_(
      // The proxy's address family does not constrain the relay target.
      let relay_server = crate::check_port(relay_server, RELAY_PORT);
      let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
 +    let licence_key = crate::get_key(true).await;
 +    if !use_ws_proxy {
 +        match crate::kcp_stream::udp_relay::accept(&relay_server, &uuid, &licence_key).await {
-+            Ok((_kcp, stream)) => {
++            Ok((kcp, stream)) => {
 +                log::info!("Accepted via UDP relay {}", relay_server);
 +                let mut meta = meta;
 +                meta.is_kcp = true;
-+                // `_kcp` lives until the connection ends.
-+                create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
++                let res = create_tcp_connection(server, stream, peer_addr, secure, meta).await;
++                // Keep the KCP endpoint briefly alive so the FIN/CloseReason drains to the peer
++                // instead of forcing a 30s silence timeout on the controller.
++                crate::kcp_stream::udp_relay::hold(kcp);
++                res?;
 +                return Ok(());
 +            }
 +            Err(e) => log::warn!("UDP relay unavailable, falling back to TCP: {e}"),
@@ -5761,7 +6205,7 @@ index a25c9cb..028b1d4 100644
      msg_out.set_request_relay(RequestRelay {
          licence_key,
          uuid,
-@@ -617,6 +652,11 @@ impl Drop for Server {
+@@ -617,6 +655,11 @@ impl Drop for Server {
          for s in self.services.values() {
              s.join();
          }
@@ -5773,7 +6217,7 @@ index a25c9cb..028b1d4 100644
          #[cfg(target_os = "linux")]
          wayland::clear();
      }
-@@ -685,6 +725,19 @@ pub async fn start_server(is_server: bool, no_server: bool) {
+@@ -685,6 +728,19 @@ pub async fn start_server(is_server: bool, no_server: bool) {
              }
          }
          crate::common::set_server_running(true);
@@ -7325,7 +7769,7 @@ index 50e2de0..cd5bd8f 100644
 +    }
 +}
 diff --git a/src/ui_cm_interface.rs b/src/ui_cm_interface.rs
-index 64e1370..48130b4 100644
+index 64e1370..6dd3460 100644
 --- a/src/ui_cm_interface.rs
 +++ b/src/ui_cm_interface.rs
 @@ -36,14 +36,12 @@ use serde_derive::Serialize;
@@ -7706,25 +8150,29 @@ index 64e1370..48130b4 100644
              close: true,
              running: true,
              conn_id: 0,
-@@ -859,11 +1073,13 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
+@@ -859,11 +1073,16 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
              while let Some(result) = incoming.next().await {
                  match result {
                      Ok(stream) => {
-+                        let stream = Connection::new(stream);
-+                        #[cfg(windows)]
-+                        if !ipc::authorize_windows_main_ipc_connection(&stream, "_cm") {
-+                            continue;
-+                        }
-                         log::debug!("Got new connection");
+-                        log::debug!("Got new connection");
 -                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(
 -                            Connection::new(stream),
 -                            cm.clone(),
 -                        ));
-+                        tokio::spawn(IpcTaskRunner::<T>::ipc_task(stream, cm.clone()));
++                        let stream = Connection::new(stream);
++                        let cm = cm.clone();
++                        tokio::spawn(async move {
++                            #[cfg(windows)]
++                            if !ipc::authorize_windows_cm_ipc_connection(&stream, "_cm").await {
++                                return;
++                            }
++                            log::debug!("Got new connection");
++                            IpcTaskRunner::<T>::ipc_task(stream, cm).await;
++                        });
                      }
                      Err(err) => {
                          log::error!("Couldn't get cm client: {:?}", err);
-@@ -945,6 +1161,7 @@ pub async fn start_listen<T: InvokeUiCM>(
+@@ -945,6 +1164,7 @@ pub async fn start_listen<T: InvokeUiCM>(
                      &mut read_jobs_placeholder,
                      &tx,
                      None,
@@ -7732,7 +8180,7 @@ index 64e1370..48130b4 100644
                      current_id,
                  )
                  .await;
-@@ -989,7 +1206,8 @@ async fn handle_fs(
+@@ -989,7 +1209,8 @@ async fn handle_fs(
      write_jobs: &mut Vec<fs::TransferJob>,
      read_jobs: &mut Vec<fs::TransferJob>,
      tx: &UnboundedSender<Data>,
@@ -7742,7 +8190,7 @@ index 64e1370..48130b4 100644
      _conn_id: i32,
  ) {
      // Android is scoped-storage only, so every peer supplied path has to stay inside the
-@@ -1121,7 +1339,7 @@ async fn handle_fs(
+@@ -1121,7 +1342,7 @@ async fn handle_fs(
                  }
                  job.remove_download_file();
                  if let Some(tx) = tx_log {
@@ -7751,7 +8199,7 @@ index 64e1370..48130b4 100644
                          log::error!("error sending transfer job log via IPC: {}", e);
                      }
                  }
-@@ -1138,7 +1356,9 @@ async fn handle_fs(
+@@ -1138,7 +1359,9 @@ async fn handle_fs(
                  }
                  job.modify_time();
                  send_raw(fs::new_done(id, file_num), tx);
@@ -7762,7 +8210,7 @@ index 64e1370..48130b4 100644
              }
          }
          ipc::FS::WriteError { id, file_num, err } => {
-@@ -1157,7 +1377,9 @@ async fn handle_fs(
+@@ -1157,7 +1380,9 @@ async fn handle_fs(
                          error
                      );
                  }
@@ -7773,7 +8221,7 @@ index 64e1370..48130b4 100644
                  send_raw(fs::new_error(job.id(), err, file_num), tx);
              }
          }
-@@ -1167,18 +1389,40 @@ async fn handle_fs(
+@@ -1167,18 +1392,40 @@ async fn handle_fs(
              data,
              compressed,
          } => {
@@ -7825,7 +8273,7 @@ index 64e1370..48130b4 100644
                  }
              }
          }
-@@ -1289,7 +1533,7 @@ async fn handle_fs(
+@@ -1289,7 +1536,7 @@ async fn handle_fs(
          ipc::FS::CancelRead { id, conn_id: _ } => {
              if let Some(job) = fs::remove_job(id, read_jobs) {
                  if let Some(tx) = tx_log {
@@ -7834,7 +8282,7 @@ index 64e1370..48130b4 100644
                          log::error!("error sending transfer job log via IPC: {}", e);
                      }
                  }
-@@ -1459,10 +1703,18 @@ async fn start_read_job(
+@@ -1459,10 +1706,18 @@ async fn start_read_job(
  #[cfg(not(any(target_os = "ios")))]
  async fn handle_read_jobs_tick(
      jobs: &mut Vec<fs::TransferJob>,
@@ -7855,7 +8303,7 @@ index 64e1370..48130b4 100644
  
      for job in jobs.iter_mut() {
          if job.is_last_job {
-@@ -1470,67 +1722,70 @@ async fn handle_read_jobs_tick(
+@@ -1470,67 +1725,70 @@ async fn handle_read_jobs_tick(
          }
  
          // Initialize data stream if needed (opens file, sends digest for overwrite detection)
@@ -7938,7 +8386,7 @@ index 64e1370..48130b4 100644
                              }
                          }
                      }
-@@ -1545,8 +1800,11 @@ async fn handle_read_jobs_tick(
+@@ -1545,8 +1803,11 @@ async fn handle_read_jobs_tick(
      for id in finished {
          let _ = fs::remove_job(id, jobs);
      }
@@ -7951,7 +8399,7 @@ index 64e1370..48130b4 100644
  }
  
  /// Initialize a read job's data stream and handle digest sending for overwrite detection.
-@@ -1558,14 +1816,14 @@ async fn handle_read_jobs_tick(
+@@ -1558,14 +1819,14 @@ async fn handle_read_jobs_tick(
  #[cfg(not(any(target_os = "ios")))]
  async fn init_read_job_for_cm(
      job: &mut fs::TransferJob,
@@ -7969,7 +8417,7 @@ index 64e1370..48130b4 100644
                  id: job.id,
                  file_num: job.file_num(),
                  last_modified,
-@@ -1573,7 +1831,7 @@ async fn init_read_job_for_cm(
+@@ -1573,7 +1834,7 @@ async fn init_read_job_for_cm(
                  is_resume: job.is_resume,
                  conn_id,
              }) {
@@ -7978,7 +8426,7 @@ index 64e1370..48130b4 100644
              }
          }
          None => {
-@@ -1818,6 +2076,14 @@ pub fn close_voice_call(id: i32) {
+@@ -1818,6 +2079,14 @@ pub fn close_voice_call(id: i32) {
  
  #[cfg(not(any(target_os = "android", target_os = "ios")))]
  pub fn quit_cm() {
@@ -7993,7 +8441,7 @@ index 64e1370..48130b4 100644
      // in case of std::process::exit not work
      log::info!("quit cm");
      CLIENTS.write().unwrap().clear();
-@@ -1911,4 +2177,303 @@ mod tests {
+@@ -1911,4 +2180,303 @@ mod tests {
              }
          });
      }
