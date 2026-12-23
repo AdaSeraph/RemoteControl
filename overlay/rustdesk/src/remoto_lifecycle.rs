@@ -205,6 +205,7 @@ mod win {
     /// granted during installation) if it is currently stopped and remote assist is enabled,
     /// AND always ensures the system tray icon process (`--tray`) is running.
     pub fn ensure_service_running_if_enabled() -> bool {
+        crate::remoto_input::install_cursor_safety_hooks();
         let _ = ensure_tray_running();
         if hbb_common::config::Config::get_option("stop-service") == "Y" {
             return false;
@@ -449,7 +450,8 @@ mod win {
     pub fn shutdown_and_exit_all() -> ! {
         log::info!("Executing RemotoControl zero-residue shutdown_and_exit_all");
 
-        // 1. Restore any active privacy curtain, super-screen topology, and pressed remote keys.
+        // 1. Restore any active cursor lock, privacy curtain, super-screen topology, and pressed remote keys.
+        crate::remoto_input::emergency_release_cursor_lock();
         crate::remoto_privacy::deactivate_privacy_curtain();
         crate::remoto_superscreen::restore_super_screen_if_active();
         crate::server::input_service::fix_key_down_timeout_at_exit();
@@ -548,6 +550,7 @@ pub fn terminate_self_now(exit_code: u32) -> ! {
 }
 
 pub fn shutdown_and_exit_all() -> ! {
+    crate::remoto_input::emergency_release_cursor_lock();
     #[cfg(windows)]
     {
         win::shutdown_and_exit_all();

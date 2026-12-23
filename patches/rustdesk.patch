@@ -241,8 +241,34 @@ index ec7ab98..7b50aad 100644
  get defaultOptionYes => isCustomClient ? 'Y' : '';
  get defaultOptionNo => isCustomClient ? 'N' : '';
  get defaultOptionWhitelist => isCustomClient ? ',' : '';
+diff --git a/flutter/lib/common/widgets/toolbar.dart b/flutter/lib/common/widgets/toolbar.dart
+index 179d9ee..d8131c6 100644
+--- a/flutter/lib/common/widgets/toolbar.dart
++++ b/flutter/lib/common/widgets/toolbar.dart
+@@ -1345,7 +1345,10 @@ List<TToggleMenu> toolbarPrivacyMode(
+   }
+ }
+ 
+-List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
++List<TToggleMenu> toolbarKeyboardToggles(
++  FFI ffi, {
++  bool includeRelativeMouseMode = true,
++}) {
+   final ffiModel = ffi.ffiModel;
+   final pi = ffiModel.pi;
+   final sessionId = ffi.sessionId;
+@@ -1379,7 +1382,8 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
+   // Wayland is not supported due to cursor warping limitations.
+   // Mobile: This option is now in GestureHelp widget, shown only when joystick is visible.
+   final isWayland = isDesktop && isLinux && bind.mainCurrentIsWayland();
+-  if (isDesktop &&
++  if (includeRelativeMouseMode &&
++      isDesktop &&
+       isDefaultConn &&
+       !isWeb &&
+       !isWayland &&
 diff --git a/flutter/lib/consts.dart b/flutter/lib/consts.dart
-index 3064a91..9d9bc09 100644
+index 3064a91..1a64f84 100644
 --- a/flutter/lib/consts.dart
 +++ b/flutter/lib/consts.dart
 @@ -306,7 +306,7 @@ const double kDesktopFileTransferRowHeight = 30.0;
@@ -254,7 +280,22 @@ index 3064a91..9d9bc09 100644
  const double kMaxFps = 120;
  
  const double kMinQuality = 10;
-@@ -377,7 +377,7 @@ extension StringExtension on String {
+@@ -347,6 +347,14 @@ const int kMaxRelativeMouseDelta = 10000;
+ /// intentional quick toggles but large enough to prevent accidental double-triggers.
+ const int kRelativeMouseModeToggleDebounceMs = 150;
+ 
++const String kKeyRelativeMouseSensitivity = 'relative-mouse-sensitivity';
++const double kMinRelativeMouseSensitivity = 0.2;
++const double kDefaultRelativeMouseSensitivity = 1.0;
++const double kMaxRelativeMouseSensitivity = 3.0;
++
++const String kOptionRemotoToolbarCollapsed = 'remoto_toolbar_collapsed';
++const String kKeyRemotoMultiEdgeSeeded = 'remoto-multi-edge-dock-seeded';
++
+ // incomming (should be incoming) is kept, because change it will break the previous setting.
+ const String kKeyPrinterIncomingJobAction = 'printer-incomming-job-action';
+ const String kValuePrinterIncomingJobDismiss = 'dismiss';
+@@ -377,7 +385,7 @@ extension StringExtension on String {
    String get nonBreaking => replaceAll(' ', String.fromCharCode($nbsp));
  }
  
@@ -320,10 +361,24 @@ index 71e3ede..8d364b4 100644
  class _DesktopHomePageState extends State<DesktopHomePage>
      with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
 diff --git a/flutter/lib/desktop/pages/desktop_setting_page.dart b/flutter/lib/desktop/pages/desktop_setting_page.dart
-index 77d445f..2bc0aec 100644
+index 77d445f..579e08f 100644
 --- a/flutter/lib/desktop/pages/desktop_setting_page.dart
 +++ b/flutter/lib/desktop/pages/desktop_setting_page.dart
-@@ -75,11 +75,7 @@ class DesktopSettingPage extends StatefulWidget {
+@@ -15,11 +15,13 @@ import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
+ import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
+ import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+ import 'package:flutter_hbb/mobile/widgets/dialog.dart';
++import 'package:flutter_hbb/models/cursor_lock_model.dart';
+ import 'package:flutter_hbb/models/platform_model.dart';
+ import 'package:flutter_hbb/models/printer_model.dart';
+ import 'package:flutter_hbb/models/server_model.dart';
+ import 'package:flutter_hbb/models/shortcut_model.dart';
+ import 'package:flutter_hbb/models/state_model.dart';
++import 'package:flutter_hbb/utils/remoto_i18n.dart';
+ import 'package:get/get.dart';
+ import 'package:provider/provider.dart';
+ import 'package:url_launcher/url_launcher.dart';
+@@ -75,11 +77,7 @@ class DesktopSettingPage extends StatefulWidget {
          bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
        SettingsTabKey.network,
      if (!bind.isIncomingOnly()) SettingsTabKey.display,
@@ -336,7 +391,7 @@ index 77d445f..2bc0aec 100644
      SettingsTabKey.about,
    ];
  
-@@ -419,10 +415,7 @@ class _GeneralState extends State<_General> {
+@@ -419,10 +417,7 @@ class _GeneralState extends State<_General> {
          theme(),
          _Card(title: 'Language', children: [language()]),
          if (!isWeb) hwcodec(),
@@ -348,7 +403,7 @@ index 77d445f..2bc0aec 100644
          if (!bind.isIncomingOnly()) keyboardShortcuts(),
        ],
      ).marginOnly(bottom: _kListViewBottomMargin);
-@@ -901,35 +894,26 @@ class _GeneralState extends State<_General> {
+@@ -901,35 +896,26 @@ class _GeneralState extends State<_General> {
    }
  
    Widget language() {
@@ -404,7 +459,7 @@ index 77d445f..2bc0aec 100644
    }
  
    // How long an already-connected relay is held back to give the direct WebRTC
-@@ -1047,9 +1031,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
+@@ -1047,9 +1033,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                child: Column(children: [
                  permissions(context),
                  password(context),
@@ -415,7 +470,7 @@ index 77d445f..2bc0aec 100644
                  more(context),
                ]),
              ),
-@@ -1905,27 +1887,6 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
+@@ -1905,27 +1889,6 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
        );
      }
  
@@ -443,7 +498,7 @@ index 77d445f..2bc0aec 100644
      return _Card(
        title: 'Network',
        children: [
-@@ -1939,64 +1900,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
+@@ -1939,64 +1902,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                    title: 'ID/Relay Server',
                    onTap: () => showServerSettings(gFFI.dialogManager, setState),
                  ),
@@ -509,23 +564,33 @@ index 77d445f..2bc0aec 100644
              ],
            ),
          ),
-@@ -2034,14 +1938,11 @@ class _DisplayState extends State<_Display> {
+@@ -2034,17 +1940,21 @@ class _DisplayState extends State<_Display> {
    Widget build(BuildContext context) {
      final scrollController = ScrollController();
      return ListView(controller: scrollController, children: [
 -      viewStyle(context),
 -      scrollStyle(context),
-+      // Simplified UI: quality / codec / keyboard / privacy only.
++      // Simplified UI: quality / codec / keyboard / mouse sensitivity / privacy.
        imageQuality(context),
        codec(context),
 -      if (isDesktop) trackpadSpeed(context),
        if (shouldShowKeyboardModeSetting()) keyboardMode(),
++      if (!isWeb) mouseSensitivity(context),
        if (!isWeb) privacyModeImpl(context),
 -      other(context),
      ]).marginOnly(bottom: _kListViewBottomMargin);
    }
  
-@@ -2721,36 +2622,51 @@ Widget _Card(
++  Widget mouseSensitivity(BuildContext context) {
++    return _DefaultMouseSensitivityCard(
++      enabled: !isOptionFixed(kKeyRelativeMouseSensitivity),
++    );
++  }
++
+   Widget viewStyle(BuildContext context) {
+     final isOptFixed = isOptionFixed(kOptionViewStyle);
+     onChanged(String value) async {
+@@ -2721,36 +2631,51 @@ Widget _Card(
      {required String title,
      required List<Widget> children,
      List<Widget>? title_suffix}) {
@@ -606,6 +671,104 @@ index 77d445f..2bc0aec 100644
  }
  
  // ignore: non_constant_identifier_names
+@@ -3278,6 +3203,97 @@ class _ShortcutsConfigureRow extends StatelessWidget {
+   }
+ }
+ 
++class _DefaultMouseSensitivityCard extends StatefulWidget {
++  final bool enabled;
++  const _DefaultMouseSensitivityCard({Key? key, required this.enabled})
++      : super(key: key);
++
++  @override
++  State<_DefaultMouseSensitivityCard> createState() =>
++      _DefaultMouseSensitivityCardState();
++}
++
++class _DefaultMouseSensitivityCardState
++    extends State<_DefaultMouseSensitivityCard> {
++  late double _value;
++
++  @override
++  void initState() {
++    super.initState();
++    _value = parseMouseSensitivity(
++          bind.mainGetUserDefaultOption(key: kKeyRelativeMouseSensitivity),
++        ) ??
++        kDefaultRelativeMouseSensitivity;
++  }
++
++  Future<void> _persistAndRefresh(double next) async {
++    final clamped = clampMouseSensitivity(next);
++    setState(() => _value = clamped);
++    await bind.mainSetUserDefaultOption(
++      key: kKeyRelativeMouseSensitivity,
++      value: clamped.toStringAsFixed(2),
++    );
++    await reloadAllWindows();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final isDefault = (_value - kDefaultRelativeMouseSensitivity).abs() < 0.01;
++    return _Card(
++      title: rt('默认相对鼠标灵敏度', 'Default relative mouse sensitivity'),
++      title_suffix: [
++        GestureDetector(
++          onDoubleTap: widget.enabled
++              ? () => _persistAndRefresh(kDefaultRelativeMouseSensitivity)
++              : null,
++          child: Text(
++            '${_value.toStringAsFixed(2)}x',
++            style: TextStyle(
++              fontSize: _kContentFontSize,
++              fontWeight: FontWeight.w600,
++              color: Theme.of(context).colorScheme.primary,
++            ),
++          ),
++        ).marginOnly(right: 6),
++        TextButton(
++          onPressed: widget.enabled && !isDefault
++              ? () => _persistAndRefresh(kDefaultRelativeMouseSensitivity)
++              : null,
++          child: Text(rt('重置 1.0x', 'Reset 1.0x')),
++        ).marginOnly(right: _kContentHMargin),
++      ],
++      children: [
++        GestureDetector(
++          onDoubleTap: widget.enabled
++              ? () => _persistAndRefresh(kDefaultRelativeMouseSensitivity)
++              : null,
++          child: Slider(
++            value: clampMouseSensitivity(_value),
++            min: kMinRelativeMouseSensitivity,
++            max: kMaxRelativeMouseSensitivity,
++            divisions: 56,
++            label: '${_value.toStringAsFixed(2)}x',
++            onChanged: widget.enabled
++                ? (v) => setState(() => _value = clampMouseSensitivity(v))
++                : null,
++            onChangeEnd: widget.enabled ? _persistAndRefresh : null,
++          ).marginOnly(left: _kContentHMargin),
++        ),
++        Align(
++          alignment: Alignment.centerLeft,
++          child: Text(
++            rt(
++              '仅作用于未单独设置灵敏度的会话（范围 0.20x – 3.00x，双击滑块恢复默认）',
++              'Applies to open & new sessions without a per-peer override (0.20x – 3.00x)',
++            ),
++            style: Theme.of(context).textTheme.bodySmall,
++          ).marginOnly(left: _kContentHMargin, bottom: 2),
++        ),
++      ],
++    );
++  }
++}
++
+ //#endregion
+ 
+ //#region dialogs
 diff --git a/flutter/lib/desktop/pages/desktop_tab_page.dart b/flutter/lib/desktop/pages/desktop_tab_page.dart
 index 6440e55..cec71bb 100644
 --- a/flutter/lib/desktop/pages/desktop_tab_page.dart
@@ -723,6 +886,446 @@ index 6440e55..cec71bb 100644
              ),
            );
    }
+diff --git a/flutter/lib/desktop/pages/remote_page.dart b/flutter/lib/desktop/pages/remote_page.dart
+index 15a6ce6..82508c2 100644
+--- a/flutter/lib/desktop/pages/remote_page.dart
++++ b/flutter/lib/desktop/pages/remote_page.dart
+@@ -15,6 +15,7 @@ import '../../common.dart';
+ import '../../common/widgets/dialog.dart';
+ import '../../common/widgets/toolbar.dart';
+ import '../../models/model.dart';
++import '../../models/cursor_lock_model.dart';
+ import '../../models/input_model.dart';
+ import '../../models/platform_model.dart';
+ import '../../models/shortcut_model.dart';
+@@ -119,6 +120,8 @@ class _RemotePageState extends State<RemotePage>
+   var _blockableOverlayState = BlockableOverlayState();
+ 
+   final FocusNode _rawKeyFocusNode = FocusNode(debugLabel: "rawkeyFocusNode");
++  final GlobalKey _viewportKey = GlobalKey();
++  bool _videoRectSyncScheduled = false;
+ 
+   // Debounce timer for pointer lock center updates during window events.
+   // Uses kDefaultPointerLockCenterThrottleMs from consts.dart for the duration.
+@@ -157,7 +160,26 @@ class _RemotePageState extends State<RemotePage>
+       WidgetsBinding.instance.addObserver(this);
+       _tabStateSubscription =
+           widget.tabController?.state.listen(_onMacOSTabStateChanged);
++    } else if (isWindows) {
++      _tabStateSubscription =
++          widget.tabController?.state.listen(_onWindowsTabStateChanged);
+     }
++    _ffi.canvasModel.addListener(_scheduleVideoRectSync);
++    _ffi.inputModel.cursorLock.onHostBoundsOrDpiChanged =
++        (dpiScale, clientWidth, clientHeight) {
++      if (!mounted) return;
++      final view = View.of(context);
++      final dpr = view.devicePixelRatio;
++      final windowClientSize = dpr > 0 ? view.physicalSize / dpr : Size.zero;
++      if (!windowClientSize.isEmpty) {
++        unawaited(_ffi.canvasModel
++            .updateViewStyle(
++                windowClientSize: windowClientSize, devicePixelRatio: dpr)
++            .then((_) => _scheduleVideoRectSync()));
++      } else {
++        _scheduleVideoRectSync();
++      }
++    };
+     Get.put<FFI>(_ffi, tag: widget.id);
+     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+       _ffi.canvasModel.activateLocalCursor();
+@@ -313,6 +335,48 @@ class _RemotePageState extends State<RemotePage>
+     });
+   }
+ 
++  void _onWindowsTabStateChanged(DesktopTabState _) {
++    if (!_isSelectedTab) {
++      _rawKeyFocusNode.unfocus();
++      unawaited(_ffi.inputModel
++          .suspendCursorLockByBlurOrTabSwitch(reason: 'tab_switch'));
++      return;
++    }
++    scheduleMicrotask(() {
++      if (mounted) {
++        _scheduleVideoRectSync();
++      }
++    });
++  }
++
++  void _scheduleVideoRectSync() {
++    if (!mounted || _videoRectSyncScheduled) return;
++    _videoRectSyncScheduled = true;
++    SchedulerBinding.instance.addPostFrameCallback((_) {
++      _videoRectSyncScheduled = false;
++      _syncRemoteVideoLockRect();
++    });
++  }
++
++  void _syncRemoteVideoLockRect() {
++    if (!mounted) return;
++    final box = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
++    if (box == null || !box.hasSize || box.size.isEmpty) return;
++    final topLeft = box.localToGlobal(Offset.zero);
++    final viewportRect = topLeft & box.size;
++    final c = _ffi.canvasModel;
++    final lockRect = computeRemoteVideoLockRect(
++      viewportRect: viewportRect,
++      canvasX: c.x,
++      canvasY: c.y,
++      canvasScale: c.scale,
++      displayWidth: c.getDisplayWidth(),
++      displayHeight: c.getDisplayHeight(),
++      scrollStyle: c.scrollStyle,
++    );
++    _ffi.inputModel.updateRemoteVideoRect(lockRect);
++  }
++
+   void _releaseMacOSRemoteInput() {
+     _macOSFullScreenFocusRecovery.cancel();
+     _macOSExplicitFocusRequestPending = false;
+@@ -503,12 +567,10 @@ class _RemotePageState extends State<RemotePage>
+     stateGlobal.isFocused.value = false;
+     _syncMacOSKeyboardGrab();
+ 
+-    // When window loses focus, temporarily release relative mouse mode constraints
+-    // to allow user to interact with other applications normally.
+-    // The cursor will be re-hidden and re-centered when window regains focus.
+-    if (_ffi.inputModel.relativeMouseMode.value) {
+-      _ffi.inputModel.onWindowBlur();
+-    }
++    // When window loses focus, temporarily release cursor lock & relative mouse
++    // constraints to allow user to interact with other applications normally.
++    // Re-engaging requires clicking inside the remote video area after return.
++    _ffi.inputModel.onWindowBlur();
+   }
+ 
+   @override
+@@ -543,7 +605,6 @@ class _RemotePageState extends State<RemotePage>
+       _rawKeyFocusNode.requestFocus();
+     }
+ 
+-    // Restore relative mouse mode constraints when window regains focus.
+     if (_ffi.inputModel.relativeMouseMode.value) {
+       if (isMacOS) {
+         // Native relative mode retains pointer capture and does not emit
+@@ -556,8 +617,8 @@ class _RemotePageState extends State<RemotePage>
+       } else if (!isWindows || _windowsCanFocusRemoteInput) {
+         _rawKeyFocusNode.requestFocus();
+       }
+-      _ffi.inputModel.onWindowFocus();
+     }
++    _ffi.inputModel.onWindowFocus();
+     _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
+   }
+ 
+@@ -597,9 +658,10 @@ class _RemotePageState extends State<RemotePage>
+     _updatePointerLockCenterIfNeeded();
+   }
+ 
+-  /// Update pointer lock center with debouncing to avoid excessive updates
+-  /// during rapid window move/resize events.
++  /// Update pointer lock center / remote video lock rect with debouncing to avoid
++  /// excessive updates during rapid window move/resize events.
+   void _updatePointerLockCenterIfNeeded() {
++    _scheduleVideoRectSync();
+     if (!_ffi.inputModel.relativeMouseMode.value) return;
+ 
+     // Cancel any pending update and schedule a new one (debounce pattern)
+@@ -626,10 +688,8 @@ class _RemotePageState extends State<RemotePage>
+       stateGlobal.isFocused.value = false;
+       _syncMacOSKeyboardGrab();
+     }
+-    // Release cursor constraints when minimized
+-    if (_ffi.inputModel.relativeMouseMode.value) {
+-      _ffi.inputModel.onWindowBlur();
+-    }
++    // Release cursor lock & constraints when minimized
++    _ffi.inputModel.onWindowBlur();
+   }
+ 
+   @override
+@@ -662,7 +722,12 @@ class _RemotePageState extends State<RemotePage>
+       }
+       _tabStateSubscription?.cancel();
+       WidgetsBinding.instance.removeObserver(this);
++    } else if (isWindows) {
++      _tabStateSubscription?.cancel();
+     }
++    _ffi.canvasModel.removeListener(_scheduleVideoRectSync);
++    _ffi.inputModel.cursorLock.onHostBoundsOrDpiChanged = null;
++    _ffi.inputModel.disposeCursorLock();
+     super.dispose();
+     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
+ 
+@@ -783,15 +848,19 @@ class _RemotePageState extends State<RemotePage>
+                       }
+                     }(),
+               // Use Overlay to enable rebuild every time on menu button click.
+-              // Hide toolbar when relative mouse mode is active to prevent
+-              // cursor from escaping to toolbar area.
+-              Obx(() => _ffi.inputModel.relativeMouseMode.value
++              // Hide toolbar only when actively locked in relative mouse mode so
++              // the toolbar immediately reappears on Ctrl+Alt temporary unlock or blur.
++              Obx(() => (_ffi.inputModel.isActivelyLocked &&
++                      _ffi.inputModel.relativeMouseMode.value)
+                   ? const Offstage()
+-                  : _ffi.ffiModel.pi.isSet.isTrue
+-                      ? Overlay(initialEntries: [
+-                          OverlayEntry(builder: remoteToolbar)
+-                        ])
+-                      : remoteToolbar(context)),
++                  : MouseRegion(
++                      cursor: MouseCursor.defer,
++                      child: _ffi.ffiModel.pi.isSet.isTrue
++                          ? Overlay(initialEntries: [
++                              OverlayEntry(builder: remoteToolbar)
++                            ])
++                          : remoteToolbar(context),
++                    )),
+               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
+             ],
+           ),
+@@ -852,6 +921,7 @@ class _RemotePageState extends State<RemotePage>
+ 
+     _cursorOverImage.value = true;
+     _firstEnterImage.value = true;
++    _ffi.inputModel.setPointerInsideRemoteArea(true);
+     if (_onEnterOrLeaveImage4Toolbar != null) {
+       try {
+         _onEnterOrLeaveImage4Toolbar!(true);
+@@ -891,6 +961,9 @@ class _RemotePageState extends State<RemotePage>
+ 
+     _cursorOverImage.value = false;
+     _firstEnterImage.value = false;
++    if (!_ffi.inputModel.isActivelyLocked) {
++      _ffi.inputModel.setPointerInsideRemoteArea(false);
++    }
+     if (_onEnterOrLeaveImage4Toolbar != null) {
+       try {
+         _onEnterOrLeaveImage4Toolbar!(false);
+@@ -967,42 +1040,54 @@ class _RemotePageState extends State<RemotePage>
+         onExit: (evt) {
+           if (!isWeb) bind.hostStopSystemKeyPropagate(stopped: true);
+         },
+-        child: _ViewStyleUpdater(
+-          canvasModel: _ffi.canvasModel,
+-          inputModel: _ffi.inputModel,
+-          child: Builder(builder: (context) {
+-            final peerDisplay = CurrentDisplayState.find(widget.id);
+-            return Obx(
+-              () => _ffi.ffiModel.pi.isSet.isFalse
+-                  ? Container(color: Colors.transparent)
+-                  : Obx(() {
+-                      _ffi.textureModel.updateCurrentDisplay(peerDisplay.value);
+-                      return ImagePaint(
+-                        id: widget.id,
+-                        zoomCursor: _zoomCursor,
+-                        cursorOverImage: _cursorOverImage,
+-                        keyboardEnabled: _keyboardEnabled,
+-                        remoteCursorMoved: _remoteCursorMoved,
+-                        listenerBuilder: (child) =>
+-                            _buildRawTouchAndPointerRegion(
+-                                child, enterView, leaveView),
+-                        ffi: _ffi,
+-                      );
+-                    }),
+-            );
+-          }),
++        child: KeyedSubtree(
++          key: _viewportKey,
++          child: _ViewStyleUpdater(
++            canvasModel: _ffi.canvasModel,
++            inputModel: _ffi.inputModel,
++            onViewportUpdated: _scheduleVideoRectSync,
++            child: Builder(builder: (context) {
++              final peerDisplay = CurrentDisplayState.find(widget.id);
++              return Obx(
++                () => _ffi.ffiModel.pi.isSet.isFalse
++                    ? Container(color: Colors.transparent)
++                    : Obx(() {
++                        _ffi.textureModel
++                            .updateCurrentDisplay(peerDisplay.value);
++                        return ImagePaint(
++                          id: widget.id,
++                          zoomCursor: _zoomCursor,
++                          cursorOverImage: _cursorOverImage,
++                          keyboardEnabled: _keyboardEnabled,
++                          remoteCursorMoved: _remoteCursorMoved,
++                          listenerBuilder: (child) =>
++                              _buildRawTouchAndPointerRegion(
++                                  child, enterView, leaveView),
++                          ffi: _ffi,
++                        );
++                      }),
++              );
++            }),
++          ),
+         ),
+       )
+     ];
+ 
+     if (!_ffi.canvasModel.cursorEmbedded) {
+-      paints
+-          .add(Obx(() => _showRemoteCursor.isFalse || _remoteCursorMoved.isFalse
+-              ? Offstage()
+-              : CursorPaint(
+-                  id: widget.id,
+-                  zoomCursor: _zoomCursor,
+-                )));
++      paints.add(Obx(() {
++        final input = _ffi.inputModel;
++        final locked = input.isActivelyLocked;
++        final rel = input.relativeMouseMode.value;
++        final showCursor = locked
++            ? (rel ? _remoteCursorMoved.isTrue : true)
++            : (_showRemoteCursor.isTrue && _remoteCursorMoved.isTrue);
++        return showCursor
++            ? CursorPaint(
++                id: widget.id,
++                zoomCursor: _zoomCursor,
++              )
++            : const Offstage();
++      }));
+     }
+     paints.add(
+       Positioned(
+@@ -1027,12 +1112,14 @@ class _RemotePageState extends State<RemotePage>
+ class _ViewStyleUpdater extends StatefulWidget {
+   final CanvasModel canvasModel;
+   final InputModel inputModel;
++  final VoidCallback? onViewportUpdated;
+   final Widget child;
+ 
+   const _ViewStyleUpdater({
+     Key? key,
+     required this.canvasModel,
+     required this.inputModel,
++    this.onViewportUpdated,
+     required this.child,
+   }) : super(key: key);
+ 
+@@ -1042,12 +1129,17 @@ class _ViewStyleUpdater extends StatefulWidget {
+ 
+ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
+   Size? _lastSize;
++  Size? _lastWindowClientSize;
+   double? _lastDevicePixelRatio;
+   bool _callbackScheduled = false;
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
++    final view = View.of(context);
++    final devicePixelRatio = view.devicePixelRatio;
++    final windowClientSize = devicePixelRatio > 0
++        ? view.physicalSize / devicePixelRatio
++        : MediaQuery.sizeOf(context);
+     return LayoutBuilder(
+       builder: (context, constraints) {
+         final maxWidth = constraints.maxWidth;
+@@ -1057,20 +1149,29 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
+           return widget.child;
+         }
+         final newSize = Size(maxWidth, maxHeight);
+-        if (_lastSize != newSize || _lastDevicePixelRatio != devicePixelRatio) {
++        if (_lastSize != newSize ||
++            _lastWindowClientSize != windowClientSize ||
++            _lastDevicePixelRatio != devicePixelRatio) {
+           _lastSize = newSize;
++          _lastWindowClientSize = windowClientSize;
+           _lastDevicePixelRatio = devicePixelRatio;
+           // Schedule the update for after the current frame to avoid setState during build.
+           // Use _callbackScheduled flag to prevent accumulating multiple callbacks
+           // when size changes rapidly before any callback executes.
+           if (!_callbackScheduled) {
+             _callbackScheduled = true;
+-            SchedulerBinding.instance.addPostFrameCallback((_) {
++            SchedulerBinding.instance.addPostFrameCallback((_) async {
+               _callbackScheduled = false;
+               final currentSize = _lastSize;
++              final currentWindowClientSize = _lastWindowClientSize;
++              final currentDpr = _lastDevicePixelRatio;
+               if (mounted && currentSize != null) {
+-                widget.canvasModel.updateViewStyle();
++                await widget.canvasModel.updateViewStyle(
++                  windowClientSize: currentWindowClientSize,
++                  devicePixelRatio: currentDpr,
++                );
+                 widget.inputModel.updateImageWidgetSize(currentSize);
++                widget.onViewportUpdated?.call();
+               }
+             });
+           }
+@@ -1136,29 +1237,47 @@ class _ImagePaintState extends State<ImagePaint> {
+             }
+           }
+ 
++          bool isLocked;
++          bool isSuspended;
++          try {
++            isLocked = widget.ffi.inputModel.isActivelyLocked;
++            isSuspended = widget.ffi.inputModel.lockSuspended.value;
++          } on UnimplementedError {
++            isLocked = widget.ffi.inputModel.relativeMouseMode.value;
++            isSuspended = false;
++          }
++
++          final showRemoteCursor =
++              Get.isRegistered<RxBool>(tag: ShowRemoteCursorState.tag(id))
++                  ? ShowRemoteCursorState.find(id).value
++                  : true;
++
+           return MouseRegion(
+-              cursor: cursorOverImage.isTrue
+-                  ? c.cursorEmbedded
+-                      ? SystemMouseCursors.none
+-                      // Hide cursor when relative mouse mode is active
+-                      : widget.ffi.inputModel.relativeMouseMode.value
+-                          ? SystemMouseCursors.none
+-                          : keyboardEnabled.isTrue
+-                              ? (() {
+-                                  if (remoteCursorMoved.isTrue) {
+-                                    _lastRemoteCursorMoved = true;
+-                                    return SystemMouseCursors.none;
+-                                  } else {
+-                                    if (_lastRemoteCursorMoved) {
+-                                      _lastRemoteCursorMoved = false;
+-                                      _firstEnterImage.value = true;
+-                                    }
+-                                    return _buildCustomCursor(
+-                                        context, getCursorScale());
+-                                  }
+-                                }())
+-                              : _buildDisabledCursor(context, getCursorScale())
+-                  : MouseCursor.defer,
++              cursor: isLocked
++                  ? SystemMouseCursors.none
++                  : isSuspended
++                      ? MouseCursor.defer
++                      : cursorOverImage.isTrue
++                          ? c.cursorEmbedded
++                              ? SystemMouseCursors.none
++                              : keyboardEnabled.isTrue
++                                  ? (() {
++                                      if (remoteCursorMoved.isTrue &&
++                                          (isLocked || showRemoteCursor)) {
++                                        _lastRemoteCursorMoved = true;
++                                        return SystemMouseCursors.none;
++                                      } else {
++                                        if (_lastRemoteCursorMoved) {
++                                          _lastRemoteCursorMoved = false;
++                                          _firstEnterImage.value = true;
++                                        }
++                                        return _buildCustomCursor(
++                                            context, getCursorScale());
++                                      }
++                                    }())
++                                  : _buildDisabledCursor(
++                                      context, getCursorScale())
++                          : MouseCursor.defer,
+               onHover: (evt) {},
+               child: child);
+         });
 diff --git a/flutter/lib/desktop/pages/server_page.dart b/flutter/lib/desktop/pages/server_page.dart
 index eeb51b6..da5cf02 100644
 --- a/flutter/lib/desktop/pages/server_page.dart
@@ -1322,18 +1925,87 @@ index eeb51b6..da5cf02 100644
  
    Widget buildSidePage() {
 diff --git a/flutter/lib/desktop/widgets/remote_toolbar.dart b/flutter/lib/desktop/widgets/remote_toolbar.dart
-index 725be58..3ff6e28 100644
+index 725be58..4e67fb7 100644
 --- a/flutter/lib/desktop/widgets/remote_toolbar.dart
 +++ b/flutter/lib/desktop/widgets/remote_toolbar.dart
-@@ -17,6 +17,7 @@ import 'package:debounce_throttle/debounce_throttle.dart';
+@@ -17,7 +17,9 @@ import 'package:debounce_throttle/debounce_throttle.dart';
  import 'package:desktop_multi_window/desktop_multi_window.dart';
  import 'package:window_size/window_size.dart' as window_size;
  
 +import 'package:flutter_hbb/utils/remoto_i18n.dart';
  import '../../common.dart';
++import '../../models/cursor_lock_model.dart';
  import '../../models/model.dart';
  import '../../models/platform_model.dart';
-@@ -482,6 +483,15 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+ import '../../common/shared_state.dart';
+@@ -67,7 +69,7 @@ double _clampToolbarFraction(double fraction, double left, double right) {
+ 
+ Size _toolbarSizeForEdge(_ToolbarEdge edge, Size? measured) {
+   final isHorizontal = _isHorizontalEdge(edge);
+-  final fallback = isHorizontal ? const Size(360, 40) : const Size(40, 360);
++  final fallback = isHorizontal ? const Size(120, 14) : const Size(14, 120);
+   final size = measured ?? fallback;
+   final long = size.longestSide;
+   final short = size.shortestSide;
+@@ -276,16 +278,28 @@ class ToolbarState {
+     _isInitializing = true;
+ 
+     try {
+-      // Load both states in parallel for better performance
++      // Load states in parallel for better performance. Read explicit 'Y'/'N'
++      // from kOptionRemotoToolbarCollapsed so unset defaults to collapsed (true)
++      // while explicit user expansion ('N') is faithfully remembered.
+       final results = await Future.wait([
++        bind.sessionGetFlutterOption(
++            sessionId: sessionId, k: kOptionRemotoToolbarCollapsed),
+         bind.sessionGetToggleOption(
+             sessionId: sessionId, arg: kOptionCollapseToolbar),
+         bind.sessionGetToggleOption(
+             sessionId: sessionId, arg: kOptionHideToolbar),
+       ]);
+ 
+-      collapse.value = results[0] ?? false;
+-      hide.value = results[1] ?? false;
++      final remotoCollapsed = results[0] as String?;
++      if (remotoCollapsed == 'Y') {
++        collapse.value = true;
++      } else if (remotoCollapsed == 'N') {
++        collapse.value = false;
++      } else {
++        // Unset -> default collapsed.
++        collapse.value = true;
++      }
++      hide.value = (results[2] as bool?) ?? false;
+     } finally {
+       _isInitializing = false;
+       initialized.value = true;
+@@ -293,9 +307,22 @@ class ToolbarState {
+   }
+ 
+   switchCollapse(SessionID sessionId) async {
+-    bind.sessionToggleOption(
+-        sessionId: sessionId, value: kOptionCollapseToolbar);
+-    collapse.value = !collapse.value;
++    final next = !collapse.value;
++    collapse.value = next;
++    await bind.sessionSetFlutterOption(
++      sessionId: sessionId,
++      k: kOptionRemotoToolbarCollapsed,
++      v: next ? 'Y' : 'N',
++    );
++    final curLegacy = await bind.sessionGetToggleOption(
++          sessionId: sessionId,
++          arg: kOptionCollapseToolbar,
++        ) ??
++        false;
++    if (curLegacy != next) {
++      await bind.sessionToggleOption(
++          sessionId: sessionId, value: kOptionCollapseToolbar);
++    }
+   }
+ 
+   // Switch hide state for entire toolbar visibility
+@@ -482,6 +509,15 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
    bool _pendingDockingOptionSync = false;
    int _dockingOptionSyncSerial = 0;
    int _dragEpoch = 0;
@@ -1349,7 +2021,7 @@ index 725be58..3ff6e28 100644
  
    int get windowId => stateGlobal.windowId;
  
-@@ -643,6 +653,62 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+@@ -643,6 +679,62 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
        await _syncDockingOptions(force: cached == null || shouldResetToTop);
        // Initialize toolbar states (collapse, hide) from session options
        widget.state.init(widget.ffi.sessionId);
@@ -1412,7 +2084,15 @@ index 725be58..3ff6e28 100644
      });
  
      _debouncerHide = Debouncer<int>(
-@@ -678,10 +744,131 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+@@ -666,6 +758,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+     super.didUpdateWidget(oldWidget);
+     WidgetsBinding.instance.addPostFrameCallback((_) async {
+       await _syncDockingOptions(force: false);
++      await widget.ffi.inputModel.reloadGlobalMouseSensitivityIfNoPeerOverride();
+     });
+   }
+ 
+@@ -678,10 +771,131 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
    @override
    dispose() {
      ++_dockingOptionSyncSerial;
@@ -1544,10 +2224,82 @@ index 725be58..3ff6e28 100644
    @override
    Widget build(BuildContext context) {
      return Obx(() {
-@@ -836,6 +1023,63 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+@@ -710,11 +924,14 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+ 
+       final toolbar = Align(
+         alignment: _alignmentForEdge(edge, _fraction.value),
+-        child: KeyedSubtree(
+-          key: _toolbarKey,
+-          child: collapse.isFalse
+-              ? _buildToolbar(context, edge, isHorizontal)
+-              : _buildDraggableCollapse(context, edge, isHorizontal),
++        child: MouseRegion(
++          cursor: MouseCursor.defer,
++          child: KeyedSubtree(
++            key: _toolbarKey,
++            child: collapse.isFalse
++                ? _buildToolbar(context, edge, isHorizontal)
++                : _buildDraggableCollapse(context, edge, isHorizontal),
++          ),
+         ),
+       );
+ 
+@@ -771,30 +988,25 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
+       final borderRadius = _collapseHandleBorderRadius(edge);
+       return Offstage(
+         offstage: _dragging.isTrue,
+-        child: Material(
+-          elevation: _ToolbarTheme.elevation,
+-          shadowColor: MyTheme.color(context).shadow,
++        child: _DraggableShowHide(
++          id: widget.id,
++          ffi: widget.ffi,
++          sessionId: widget.ffi.sessionId,
++          dragging: _dragging,
++          fraction: _fraction,
++          edge: _edge,
++          previewEdge: _previewEdge,
++          previewFraction: _previewFraction,
++          toolbarSize: _toolbarSize,
++          markDragEpoch: _markToolbarDragEpoch,
++          syncDockingOptionsAfterDragIfNeeded:
++              _syncDockingOptionsAfterDragIfNeeded,
++          isHorizontal: isHorizontal,
++          multiEdgeEnabled: _multiEdgeEnabled.value,
++          toolbarState: widget.state,
++          setFullscreen: _setFullscreen,
++          setMinimize: _minimize,
+           borderRadius: borderRadius,
+-          child: _DraggableShowHide(
+-            id: widget.id,
+-            ffi: widget.ffi,
+-            sessionId: widget.ffi.sessionId,
+-            dragging: _dragging,
+-            fraction: _fraction,
+-            edge: _edge,
+-            previewEdge: _previewEdge,
+-            previewFraction: _previewFraction,
+-            toolbarSize: _toolbarSize,
+-            markDragEpoch: _markToolbarDragEpoch,
+-            syncDockingOptionsAfterDragIfNeeded:
+-                _syncDockingOptionsAfterDragIfNeeded,
+-            isHorizontal: isHorizontal,
+-            multiEdgeEnabled: _multiEdgeEnabled.value,
+-            toolbarState: widget.state,
+-            setFullscreen: _setFullscreen,
+-            setMinimize: _minimize,
+-            borderRadius: borderRadius,
+-          ),
+         ),
+       );
+     });
+@@ -836,6 +1048,66 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
  
      toolbarItems
          .add(_ControlMenu(id: widget.id, ffi: widget.ffi, state: widget.state));
++    if (isDesktop && !isWeb && widget.ffi.connType == ConnType.defaultConn) {
++      toolbarItems.add(_MouseLockQuickButton(ffi: widget.ffi));
++    }
 +    if (widget.ffi.connType == ConnType.defaultConn) {
 +      toolbarItems.add(Obx(() {
 +        final privacyImpl = PrivacyModeState.find(widget.id).value;
@@ -1608,7 +2360,7 @@ index 725be58..3ff6e28 100644
      if (bind.mainGetBuildinOption(key: kOptionHideToolbarDisplaySettings) !=
          'Y') {
        toolbarItems.add(_DisplayMenu(
-@@ -1768,6 +2012,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+@@ -1768,6 +2040,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
          viewStyle(customPercent: _customPercent),
          scrollStyle(state, colorScheme),
          imageQuality(),
@@ -1616,7 +2368,7 @@ index 725be58..3ff6e28 100644
          codec(),
          if (ffi.connType == ConnType.defaultConn)
            _ResolutionsMenu(
-@@ -1990,6 +2235,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
+@@ -1990,6 +2263,46 @@ class _DisplayMenuState extends State<_DisplayMenu> {
          });
    }
  
@@ -1663,10 +2415,489 @@ index 725be58..3ff6e28 100644
    codec() {
      return futureBuilder(
          future: toolbarCodec(context, id, ffi),
-@@ -3825,3 +4110,42 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
+@@ -2565,7 +2878,10 @@ class _KeyboardMenu extends StatelessWidget {
+     var ffiModel = Provider.of<FfiModel>(context);
+     if (!ffiModel.keyboard) return Offstage();
+     toolbarToggles() {
+-      final toggles = toolbarKeyboardToggles(ffi)
++      final toggles = toolbarKeyboardToggles(
++        ffi,
++        includeRelativeMouseMode: false,
++      )
+           .map((e) => CkbMenuButton(
+               value: e.value,
+               onChanged: e.onChanged,
+@@ -2594,12 +2910,159 @@ class _KeyboardMenu extends StatelessWidget {
+                   .contains(pi.platform))
+                 showMyCursor(),
+               Divider(),
++              ..._mouseLockAndSensitivityControls(context),
+               ...toolbarToggles(),
+               ...mouseSpeed(),
+               ...mobileActions(),
+             ]);
+   }
+ 
++  List<Widget> _mouseLockAndSensitivityControls(BuildContext context) {
++    if (!isDesktop || isWeb || ffi.connType != ConnType.defaultConn) {
++      return const [];
++    }
++    final enabled = ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
++    final isWayland = isLinux && bind.mainCurrentIsWayland();
++    final showRelative =
++        !isWayland && ffi.inputModel.isRelativeMouseModeSupported;
++
++    return [
++      if (showRelative)
++        Obx(() => CkbMenuButton(
++              value: ffi.inputModel.relativeMouseMode.value,
++              onChanged: enabled
++                  ? (value) {
++                      if (value == null) return;
++                      final prev = ffi.inputModel.relativeMouseMode.value;
++                      final ok = ffi.inputModel.setRelativeMouseMode(value);
++                      if (!ok) {
++                        ffi.inputModel.relativeMouseMode.value = prev;
++                      }
++                    }
++                  : null,
++              ffi: ffi,
++              child: Text(rt('相对鼠标模式', 'Relative mouse mode')),
++            )),
++      Obx(() => CkbMenuButton(
++            value: ffi.inputModel.cursorLockEnabled.value,
++            onChanged: enabled
++                ? (value) {
++                    if (value == null) return;
++                    unawaited(ffi.inputModel.setCursorLockEnabled(value));
++                  }
++                : null,
++            ffi: ffi,
++            child: Text(rt(
++              '鼠标锁定（限制在远端画面内）',
++              'Mouse lock (confine to remote view)',
++            )),
++          )),
++      Obx(() {
++        final sensitivity =
++            clampMouseSensitivity(ffi.inputModel.mouseSensitivity.value);
++        final isDefault =
++            (sensitivity - kDefaultRelativeMouseSensitivity).abs() < 0.01;
++        return Padding(
++          padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
++          child: SizedBox(
++            width: 240,
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Row(
++                  children: [
++                    Expanded(
++                      child: GestureDetector(
++                        onDoubleTap: enabled
++                            ? () => unawaited(ffi.inputModel.setMouseSensitivity(
++                                kDefaultRelativeMouseSensitivity))
++                            : null,
++                        child: Text(
++                          rt('鼠标灵敏度', 'Mouse sensitivity'),
++                          style: Theme.of(context).textTheme.bodyMedium,
++                        ),
++                      ),
++                    ),
++                    GestureDetector(
++                      onDoubleTap: enabled
++                          ? () => unawaited(ffi.inputModel.setMouseSensitivity(
++                              kDefaultRelativeMouseSensitivity))
++                          : null,
++                      child: Text(
++                        '${sensitivity.toStringAsFixed(2)}x',
++                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
++                              fontWeight: FontWeight.w600,
++                              color: Theme.of(context).colorScheme.primary,
++                            ),
++                      ),
++                    ),
++                    const SizedBox(width: 4),
++                    Tooltip(
++                      message: rt('双击滑块或点击重置为 1.00x',
++                          'Reset to 1.00x (or double-tap)'),
++                      child: InkWell(
++                        borderRadius: BorderRadius.circular(4),
++                        onTap: enabled && !isDefault
++                            ? () => unawaited(ffi.inputModel
++                                .setMouseSensitivity(
++                                    kDefaultRelativeMouseSensitivity))
++                            : null,
++                        child: Padding(
++                          padding: const EdgeInsets.all(2),
++                          child: Icon(
++                            Icons.restart_alt,
++                            size: 15,
++                            color: enabled && !isDefault
++                                ? Theme.of(context).colorScheme.primary
++                                : Theme.of(context).disabledColor,
++                          ),
++                        ),
++                      ),
++                    ),
++                  ],
++                ),
++                GestureDetector(
++                  onDoubleTap: enabled
++                      ? () => unawaited(ffi.inputModel.setMouseSensitivity(
++                          kDefaultRelativeMouseSensitivity))
++                      : null,
++                  child: SliderTheme(
++                    data: SliderTheme.of(context).copyWith(
++                      trackHeight: 2.5,
++                      thumbShape:
++                          const RoundSliderThumbShape(enabledThumbRadius: 6),
++                      overlayShape:
++                          const RoundSliderOverlayShape(overlayRadius: 12),
++                    ),
++                    child: Slider(
++                      value: sensitivity,
++                      min: kMinRelativeMouseSensitivity,
++                      max: kMaxRelativeMouseSensitivity,
++                      divisions: 56,
++                      onChanged: enabled
++                          ? (v) {
++                              unawaited(ffi.inputModel.cursorLock
++                                  .setMouseSensitivity(v, persist: false));
++                            }
++                          : null,
++                      onChangeEnd: enabled
++                          ? (v) {
++                              unawaited(ffi.inputModel.setMouseSensitivity(v));
++                            }
++                          : null,
++                    ),
++                  ),
++                ),
++              ],
++            ),
++          ),
++        );
++      }),
++      Divider(),
++    ];
++  }
++
+   mouseSpeed() {
+     final speedWidgets = [];
+     final sessionId = ffi.sessionId;
+@@ -3364,6 +3827,7 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
+   Offset? _dragGrabOffset;
+   double? _dragLongAxisGrabOffset;
+   Size? _dragToolbarSize;
++  bool _hovered = false;
+ 
+   RxBool get collapse => widget.toolbarState.collapse;
+ 
+@@ -3534,10 +3998,16 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
+         // floats away from the top while dragging and the toolbar looks
+         // unmoored. When multi-edge is on we need 2D drag for snap-to-edge.
+         axis: widget.multiEdgeEnabled ? null : Axis.horizontal,
+-        child: Icon(
+-          widget.isHorizontal ? Icons.drag_indicator : Icons.drag_handle,
+-          size: 20,
+-          color: MyTheme.color(context).drag_indicator,
++        child: SizedBox(
++          width: widget.isHorizontal ? 14.0 : 12.0,
++          height: widget.isHorizontal ? 12.0 : 14.0,
++          child: Center(
++            child: Icon(
++              widget.isHorizontal ? Icons.drag_indicator : Icons.drag_handle,
++              size: 11.0,
++              color: MyTheme.color(context).drag_indicator,
++            ),
++          ),
+         ),
+         feedback: widget,
+         onDragStarted: () {
+@@ -3563,25 +4033,34 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
+   @override
+   Widget build(BuildContext context) {
+     final ButtonStyle buttonStyle = ButtonStyle(
+-      minimumSize: MaterialStateProperty.all(const Size(0, 0)),
++      minimumSize: MaterialStateProperty.all(Size.zero),
++      fixedSize: MaterialStateProperty.all(
++        widget.isHorizontal ? const Size(16, 12) : const Size(12, 16),
++      ),
+       padding: MaterialStateProperty.all(EdgeInsets.zero),
++      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++      visualDensity: VisualDensity.compact,
+     );
+     final isFullscreen = stateGlobal.fullscreen;
+-    const double iconSize = 20;
++    const double iconSize = 11.0;
+ 
+     buttonWrapper(VoidCallback? onPressed, Widget child,
+         {Color hoverColor = _ToolbarTheme.blueColor}) {
+       final bgColor = buttonStyle.backgroundColor?.resolve({});
+-      return TextButton(
+-        onPressed: onPressed,
+-        child: child,
+-        style: buttonStyle.copyWith(
+-          backgroundColor: MaterialStateProperty.resolveWith((states) {
+-            if (states.contains(MaterialState.hovered)) {
+-              return (bgColor ?? hoverColor).withOpacity(0.15);
+-            }
+-            return bgColor;
+-          }),
++      return SizedBox(
++        width: widget.isHorizontal ? 16 : 12,
++        height: widget.isHorizontal ? 12 : 16,
++        child: TextButton(
++          onPressed: onPressed,
++          child: Center(child: child),
++          style: buttonStyle.copyWith(
++            backgroundColor: MaterialStateProperty.resolveWith((states) {
++              if (states.contains(MaterialState.hovered)) {
++                return (bgColor ?? hoverColor).withOpacity(0.18);
++              }
++              return bgColor;
++            }),
++          ),
+         ),
+       );
+     }
+@@ -3642,41 +4121,63 @@ class _DraggableShowHideState extends State<_DraggableShowHide> {
+             if (collapse.isFalse) {
+               return Offstage();
+             } else {
+-              return buttonWrapper(
+-                () => closeConnection(id: widget.id),
+-                Tooltip(
+-                  message: translate('Close'),
+-                  child: Icon(
+-                    Icons.close,
+-                    size: iconSize,
+-                    color: _ToolbarTheme.redColor,
++              return Padding(
++                padding: EdgeInsets.only(
++                  left: widget.isHorizontal ? 4 : 0,
++                  top: widget.isHorizontal ? 0 : 4,
++                ),
++                child: buttonWrapper(
++                  () => closeConnection(id: widget.id),
++                  Tooltip(
++                    message: translate('Close'),
++                    child: Icon(
++                      Icons.close,
++                      size: iconSize,
++                      color: _ToolbarTheme.redColor,
++                    ),
+                   ),
++                  hoverColor: _ToolbarTheme.redColor,
+                 ),
+-                hoverColor: _ToolbarTheme.redColor,
+-              ).paddingOnly(left: iconSize / 2);
++              );
+             }
+           })
+       ],
+     );
+-    return TextButtonTheme(
+-      data: TextButtonThemeData(style: buttonStyle),
+-      child: Container(
+-        decoration: BoxDecoration(
+-          color: Theme.of(context)
+-              .menuBarTheme
+-              .style
+-              ?.backgroundColor
+-              ?.resolve(MaterialState.values.toSet()),
+-          border: Border.all(
+-            color: _ToolbarTheme.borderColor(context),
+-            width: 1,
+-          ),
++    final bgColor = Theme.of(context)
++            .menuBarTheme
++            .style
++            ?.backgroundColor
++            ?.resolve(MaterialState.values.toSet()) ??
++        Theme.of(context).colorScheme.surface;
++    return MouseRegion(
++      onEnter: (_) => setState(() => _hovered = true),
++      onExit: (_) => setState(() => _hovered = false),
++      child: AnimatedOpacity(
++        opacity: _hovered ? 0.92 : 0.55,
++        duration: const Duration(milliseconds: 140),
++        child: Material(
++          elevation: _ToolbarTheme.elevation,
++          shadowColor: MyTheme.color(context).shadow,
+           borderRadius: widget.borderRadius,
+-        ),
+-        child: SizedBox(
+-          height: widget.isHorizontal ? 20 : null,
+-          width: widget.isHorizontal ? null : 20,
+-          child: child,
++          color: Colors.transparent,
++          child: TextButtonTheme(
++            data: TextButtonThemeData(style: buttonStyle),
++            child: Container(
++              decoration: BoxDecoration(
++                color: bgColor,
++                border: Border.all(
++                  color: _ToolbarTheme.borderColor(context),
++                  width: 1,
++                ),
++                borderRadius: widget.borderRadius,
++              ),
++              child: SizedBox(
++                height: widget.isHorizontal ? 14.0 : null,
++                width: widget.isHorizontal ? null : 14.0,
++                child: child,
++              ),
++            ),
++          ),
+         ),
+       ),
+     );
+@@ -3768,7 +4269,7 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    const double iconSize = 20;
++    const double iconSize = 11.0;
+     final cycle = _MonitorCycle(id, ffi);
+ 
+     return Obx(() {
+@@ -3787,41 +4288,141 @@ class _MinimizedMonitorSwitchButton extends StatelessWidget {
+ 
+       return Tooltip(
+         message: cycle.tooltip,
+-        child: TextButton(
+-          onPressed: cycle.next,
+-          style: ButtonStyle(
+-            minimumSize: MaterialStateProperty.all(const Size(0, 0)),
+-            padding: MaterialStateProperty.all(EdgeInsets.zero),
+-            backgroundColor: MaterialStateProperty.resolveWith((states) {
+-              if (states.contains(MaterialState.hovered)) {
+-                return _ToolbarTheme.blueColor.withOpacity(0.15);
+-              }
+-              return null;
+-            }),
+-          ),
+-          child: Stack(
+-            alignment: const Alignment(0, -0.125),
+-            children: [
+-              SvgPicture.asset(
+-                'assets/display_switcher.svg',
+-                colorFilter:
+-                    ColorFilter.mode(_ToolbarTheme.blueColor, BlendMode.srcIn),
+-                width: iconSize,
+-                height: iconSize,
+-              ),
+-              Text(
+-                label,
+-                style: const TextStyle(
+-                  color: Colors.white,
+-                  fontSize: 9,
+-                  height: 1,
+-                  fontWeight: FontWeight.bold,
++        child: SizedBox(
++          width: 12.0,
++          height: 12.0,
++          child: TextButton(
++            onPressed: cycle.next,
++            style: ButtonStyle(
++              minimumSize: MaterialStateProperty.all(Size.zero),
++              fixedSize: MaterialStateProperty.all(const Size(12.0, 12.0)),
++              padding: MaterialStateProperty.all(EdgeInsets.zero),
++              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
++              visualDensity: VisualDensity.compact,
++              backgroundColor: MaterialStateProperty.resolveWith((states) {
++                if (states.contains(MaterialState.hovered)) {
++                  return _ToolbarTheme.blueColor.withOpacity(0.18);
++                }
++                return null;
++              }),
++            ),
++            child: Stack(
++              alignment: const Alignment(0, -0.125),
++              children: [
++                SvgPicture.asset(
++                  'assets/display_switcher.svg',
++                  colorFilter: ColorFilter.mode(
++                      _ToolbarTheme.blueColor, BlendMode.srcIn),
++                  width: iconSize,
++                  height: iconSize,
+                 ),
+-              ),
+-            ],
++                Text(
++                  label,
++                  style: const TextStyle(
++                    color: Colors.white,
++                    fontSize: 7.0,
++                    height: 1,
++                    fontWeight: FontWeight.bold,
++                  ),
++                ),
++              ],
++            ),
+           ),
+         ),
+       );
      });
    }
  }
++
++class _MouseLockQuickButton extends StatelessWidget {
++  final FFI ffi;
++
++  const _MouseLockQuickButton({
++    Key? key,
++    required this.ffi,
++  }) : super(key: key);
++
++  @override
++  Widget build(BuildContext context) {
++    return Obx(() {
++      final enabled = ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
++      final locked = ffi.inputModel.cursorLockEnabled.value;
++      final suspended = ffi.inputModel.lockSuspended.value;
++      final Color bgColor;
++      final Color hoverColor;
++      final String tooltip;
++      if (locked && suspended) {
++        bgColor = Colors.amber.shade700;
++        hoverColor = Colors.amber.shade800;
++        tooltip = rt(
++          '鼠标锁定已暂停（点击远端画面恢复，或点击关闭）',
++          'Mouse lock paused (click remote view to resume, or click to disable)',
++        );
++      } else if (locked) {
++        bgColor = _ToolbarTheme.blueColor;
++        hoverColor = _ToolbarTheme.hoverBlueColor;
++        tooltip = rt(
++          '鼠标锁定已开启（Ctrl+Alt 临时解锁，Ctrl+Alt+L 关闭）',
++          'Mouse lock active (Ctrl+Alt temp unlock, Ctrl+Alt+L disable)',
++        );
++      } else {
++        bgColor = _ToolbarTheme.inactiveColor;
++        hoverColor = _ToolbarTheme.hoverInactiveColor;
++        tooltip = rt(
++          '锁定鼠标到远端画面',
++          'Lock mouse to remote view',
++        );
++      }
++      return _IconMenuButton(
++        tooltip: tooltip,
++        color: bgColor,
++        hoverColor: hoverColor,
++        onPressed: enabled ? () => ffi.inputModel.toggleCursorLock() : null,
++        icon: Icon(
++          locked ? Icons.lock_outline : Icons.lock_open_outlined,
++          color: Colors.white,
++          size: 20,
++        ),
++      );
++    });
++  }
++}
 +
 +class _RemotoQuickFeatureButton extends StatelessWidget {
 +  final IconData icon;
@@ -1707,10 +2938,38 @@ index 725be58..3ff6e28 100644
 +  }
 +}
 diff --git a/flutter/lib/main.dart b/flutter/lib/main.dart
-index 09250a8..d7a4232 100644
+index 09250a8..f792d2b 100644
 --- a/flutter/lib/main.dart
 +++ b/flutter/lib/main.dart
-@@ -133,6 +133,11 @@ Future<void> initEnv(String appType) async {
+@@ -120,6 +120,7 @@ Future<void> main(List<String> args) async {
+ Future<void> initEnv(String appType) async {
+   // global shared preference
+   await platformFFI.init(appType);
++  await _seedRemotoDefaultsOnce();
+   // global FFI, use this **ONLY** for global configuration
+   // for convenience, use global FFI on mobile platform
+   // focus on multi-ffi on desktop first
+@@ -130,9 +131,31 @@ Future<void> initEnv(String appType) async {
+   updateSystemWindowTheme();
+ }
+ 
++Future<void> _seedRemotoDefaultsOnce() async {
++  if (!isDesktop) return;
++  try {
++    if (bind.mainGetLocalOption(key: kKeyRemotoMultiEdgeSeeded) != 'Y') {
++      if (bind.mainGetLocalOption(key: kOptionAllowMultiEdgeToolbarDock)
++          .isEmpty) {
++        await bind.mainSetLocalOption(
++            key: kOptionAllowMultiEdgeToolbarDock, value: 'Y');
++      }
++      await bind.mainSetLocalOption(
++          key: kKeyRemotoMultiEdgeSeeded, value: 'Y');
++    }
++  } catch (e) {
++    debugPrint('Failed to seed Remoto defaults: $e');
++  }
++}
++
  void runMainApp(bool startService) async {
    // register uni links
    await initEnv(kAppTypeMain);
@@ -1722,7 +2981,7 @@ index 09250a8..d7a4232 100644
    checkUpdate();
    // trigger connection status updater
    await bind.mainCheckConnectStatus();
-@@ -158,9 +163,17 @@ void runMainApp(bool startService) async {
+@@ -158,9 +181,17 @@ void runMainApp(bool startService) async {
      // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
      final handledByUniLinks = await initUniLinks();
      debugPrint("handled by uni links: $handledByUniLinks");
@@ -1742,7 +3001,7 @@ index 09250a8..d7a4232 100644
        windowManager.show();
        windowManager.focus();
        // Move registration of active main window here to prevent from async visible check.
-@@ -304,6 +317,25 @@ void runConnectionManagerScreen() async {
+@@ -304,6 +335,25 @@ void runConnectionManagerScreen() async {
  bool _isCmReadyToShow = false;
  
  showCmWindow({bool isStartup = false}) async {
@@ -1768,7 +3027,7 @@ index 09250a8..d7a4232 100644
    if (isStartup) {
      WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
          size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
-@@ -331,6 +363,21 @@ showCmWindow({bool isStartup = false}) async {
+@@ -331,6 +381,21 @@ showCmWindow({bool isStartup = false}) async {
  }
  
  hideCmWindow({bool isStartup = false}) async {
@@ -1927,8 +3186,458 @@ index 46935c1..2b08139 100644
      } catch (e) {
        debugPrint('$e');
      }
+diff --git a/flutter/lib/models/input_model.dart b/flutter/lib/models/input_model.dart
+index f782b94..5214337 100644
+--- a/flutter/lib/models/input_model.dart
++++ b/flutter/lib/models/input_model.dart
+@@ -17,7 +17,9 @@ import '../../models/model.dart';
+ import '../../models/platform_model.dart';
+ import '../../models/shortcut_model.dart';
+ import '../../models/state_model.dart';
++import '../common/shared_state.dart';
+ import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
++import 'cursor_lock_model.dart';
+ import 'input_modifier_utils.dart';
+ import 'local_flutter_shortcuts.dart';
+ import 'relative_mouse_model.dart';
+@@ -472,14 +474,22 @@ class InputModel {
+   // Applies only to fast, non-smooth bursts to preserve single-step scrolling.
+   // Flutter uses microseconds for dt, so velocity is in delta/us.
+ 
+-  // Relative mouse mode (for games/3D apps).
+-  final relativeMouseMode = false.obs;
++  // Relative mouse mode & independent cursor lock.
++  late final CursorLockModel cursorLock;
+   late final RelativeMouseModel _relativeMouse;
++  final Set<int> _consumedReengagePointerIds = <int>{};
+   // Callback to cancel external throttle timer when relative mouse mode is disabled.
+   VoidCallback? onRelativeMouseModeDisabled;
+   // Disposer for the relativeMouseMode observer (to prevent memory leaks).
+   Worker? _relativeMouseModeDisposer;
+ 
++  RxBool get cursorLockEnabled => cursorLock.cursorLockEnabled;
++  RxBool get relativeMouseMode => cursorLock.relativeMouseMode;
++  RxBool get lockSuspended => cursorLock.lockSuspended;
++  RxDouble get mouseSensitivity => cursorLock.mouseSensitivity;
++  bool get isActivelyLocked => cursorLock.isActivelyLocked;
++  bool get hasPeerSensitivityOverride => cursorLock.hasPeerSensitivityOverride;
++
+   bool _queryOtherWindowCoords = false;
+   Rect? _windowRect;
+   List<RemoteWindowCoords> _remoteWindowCoords = [];
+@@ -508,9 +518,44 @@ class InputModel {
+   InputModel(this.parent) {
+     initSideButtonChannel();
+     sessionId = parent.target!.sessionId;
++    cursorLock = CursorLockModel(
++      sessionId: sessionId,
++      keyboardPerm: () => keyboardPerm,
++      isViewOnly: () => isViewOnly,
++      isViewCamera: () => isViewCamera,
++      isRelativeSupported: () => isRelativeMouseModeSupported,
++      releaseRemoteModifiers: releaseRemoteModifiers,
++      onSensitivityChanged: (value) {
++        _relativeMouse.sensitivity = value;
++      },
++      onStateChanged: () {
++        if (cursorLock.lockSuspended.value ||
++            (cursorLock.cursorLockEnabled.value &&
++                !cursorLock.isActivelyLocked)) {
++          _relativeMouse.pauseForSuspend();
++          if (cursorLock.lockSuspended.value ||
++              cursorLock.relativeMouseMode.value) {
++            if (id.isNotEmpty &&
++                Get.isRegistered<RxBool>(
++                    tag: RemoteCursorMovedState.tag(id))) {
++              RemoteCursorMovedState.find(id).value = false;
++            }
++          }
++        } else if (cursorLock.isActivelyLocked &&
++            cursorLock.relativeMouseMode.value) {
++          _relativeMouse.resumeAfterSuspend();
++        }
++      },
++      onPermanentDisable: (bool wasRelative) {
++        if (wasRelative || _relativeMouse.enabled.value) {
++          _relativeMouse.setRelativeMouseMode(false, forceCleanup: true);
++        }
++        _consumedReengagePointerIds.clear();
++      },
++    );
+     _relativeMouse = RelativeMouseModel(
+       sessionId: sessionId,
+-      enabled: relativeMouseMode,
++      enabled: cursorLock.relativeMouseMode,
+       keyboardPerm: () => keyboardPerm,
+       isViewCamera: () => isViewCamera,
+       peerVersion: () => peerVersion,
+@@ -518,6 +563,12 @@ class InputModel {
+       modify: (msg) => modify(msg),
+       getPointerInsideImage: () => _pointerInsideImage,
+       setPointerInsideImage: (inside) => _pointerInsideImage = inside,
++      isRawInputActive: () => cursorLock.rawInputActive,
++      isLockSuspended: () =>
++          cursorLock.lockSuspended.value ||
++          (cursorLock.cursorLockEnabled.value && !cursorLock.isActivelyLocked),
++      isWindowsNativeHost: () => cursorLock.isWindowsNativeHost,
++      showEnableTip: !isDesktop,
+     );
+     _relativeMouse.onDisabled = () => onRelativeMouseModeDisabled?.call();
+ 
+@@ -757,6 +808,19 @@ class InputModel {
+     if (isViewCamera) return KeyEventResult.handled;
+     if (!isInputSourceFlutter) {
+       if (isDesktop) {
++        if (!isWeb &&
++            CursorLockModel.isSystemSwitchHotkey(
++              logicalKey: e.logicalKey,
++              physicalKey: e.physicalKey,
++              ctrlPressed: e.isControlPressed,
++              altPressed: e.isAltPressed,
++              metaPressed: e.isMetaPressed,
++              altGraphPressed: e.logicalKey == LogicalKeyboardKey.altGraph ||
++                  RawKeyboard.instance.keysPressed
++                      .contains(LogicalKeyboardKey.altGraph),
++            )) {
++          return KeyEventResult.ignored;
++        }
+         return KeyEventResult.handled;
+       } else if (isWeb) {
+         return KeyEventResult.ignored;
+@@ -764,7 +828,35 @@ class InputModel {
+     }
+     _syncFlutterShortcutModifiersAfterViewOnly(e.physicalKey, raw: true);
+ 
+-    if (_relativeMouse.handleRawKeyEvent(e)) {
++    if (isDesktop && !isWeb) {
++      final winData = e.data;
++      final isSyntheticAltGrCtrl = winData is RawKeyEventDataWindows &&
++          winData.scanCode == 0x021D &&
++          e.logicalKey == LogicalKeyboardKey.controlLeft;
++      final outcome = cursorLock.handleKeyState(
++        logicalKey: e.logicalKey,
++        physicalKey: e.physicalKey,
++        isKeyDown: e is RawKeyDownEvent,
++        isKeyUp: e is RawKeyUpEvent,
++        isRepeat: e is RawKeyDownEvent && e.repeat,
++        ctrlPressed: e.isControlPressed || ctrl,
++        altPressed: e.isAltPressed || alt,
++        shiftPressed: e.isShiftPressed || shift,
++        metaPressed: e.isMetaPressed || command,
++        altGraphPressed: e.logicalKey == LogicalKeyboardKey.altGraph ||
++            RawKeyboard.instance.keysPressed
++                .contains(LogicalKeyboardKey.altGraph),
++        isSyntheticAltGrCtrl: isSyntheticAltGrCtrl,
++      );
++      if (outcome == CursorLockKeyOutcome.passthrough) {
++        return KeyEventResult.ignored;
++      }
++      if (outcome == CursorLockKeyOutcome.consume) {
++        return KeyEventResult.handled;
++      }
++    }
++
++    if (isMacOS && _relativeMouse.handleRawKeyEvent(e)) {
+       return KeyEventResult.handled;
+     }
+ 
+@@ -853,6 +945,19 @@ class InputModel {
+     if (isViewCamera) return KeyEventResult.handled;
+     if (!isInputSourceFlutter) {
+       if (isDesktop) {
++        if (!isWeb &&
++            CursorLockModel.isSystemSwitchHotkey(
++              logicalKey: e.logicalKey,
++              physicalKey: e.physicalKey,
++              ctrlPressed: HardwareKeyboard.instance.isControlPressed,
++              altPressed: HardwareKeyboard.instance.isAltPressed,
++              metaPressed: HardwareKeyboard.instance.isMetaPressed,
++              altGraphPressed: e.logicalKey == LogicalKeyboardKey.altGraph ||
++                  HardwareKeyboard.instance.logicalKeysPressed
++                      .contains(LogicalKeyboardKey.altGraph),
++            )) {
++          return KeyEventResult.ignored;
++        }
+         return KeyEventResult.handled;
+       } else if (isWeb) {
+         return KeyEventResult.ignored;
+@@ -862,6 +967,28 @@ class InputModel {
+     if (isWeb && _tryDispatchFlutterShortcut(e)) {
+       return KeyEventResult.handled;
+     }
++    if (isDesktop && !isWeb) {
++      final hw = HardwareKeyboard.instance;
++      final outcome = cursorLock.handleKeyState(
++        logicalKey: e.logicalKey,
++        physicalKey: e.physicalKey,
++        isKeyDown: e is KeyDownEvent || e is KeyRepeatEvent,
++        isKeyUp: e is KeyUpEvent,
++        isRepeat: e is KeyRepeatEvent,
++        ctrlPressed: hw.isControlPressed || ctrl,
++        altPressed: hw.isAltPressed || alt,
++        shiftPressed: hw.isShiftPressed || shift,
++        metaPressed: hw.isMetaPressed || command,
++        altGraphPressed: e.logicalKey == LogicalKeyboardKey.altGraph ||
++            hw.logicalKeysPressed.contains(LogicalKeyboardKey.altGraph),
++      );
++      if (outcome == CursorLockKeyOutcome.passthrough) {
++        return KeyEventResult.ignored;
++      }
++      if (outcome == CursorLockKeyOutcome.consume) {
++        return KeyEventResult.handled;
++      }
++    }
+     if (isWindows || isLinux) {
+       // Ignore meta keys. Because flutter window will loose focus if meta key is pressed.
+       if (e.physicalKey == PhysicalKeyboardKey.metaLeft ||
+@@ -870,13 +997,14 @@ class InputModel {
+       }
+     }
+ 
+-    if (_relativeMouse.handleKeyEvent(
+-      e,
+-      ctrlPressed: ctrl,
+-      shiftPressed: shift,
+-      altPressed: alt,
+-      commandPressed: command,
+-    )) {
++    if (isMacOS &&
++        _relativeMouse.handleKeyEvent(
++          e,
++          ctrlPressed: ctrl,
++          shiftPressed: shift,
++          altPressed: alt,
++          commandPressed: command,
++        )) {
+       return KeyEventResult.handled;
+     }
+ 
+@@ -1533,32 +1661,121 @@ class InputModel {
+   }
+ 
+   void toggleRelativeMouseMode() {
+-    _relativeMouse.toggleRelativeMouseMode();
++    setRelativeMouseMode(!relativeMouseMode.value);
+   }
+ 
+   bool setRelativeMouseMode(bool enabled) {
+-    return _relativeMouse.setRelativeMouseMode(enabled);
++    if (isWeb) return false;
++    if (enabled) {
++      if (!keyboardPerm || isViewOnly || isViewCamera) return false;
++      if (isDesktop && !cursorLock.isWindowsNativeHost && imageWidgetSize == null) {
++        showToast(translate('rel-mouse-not-ready-tip'));
++        return false;
++      }
++      if (!isRelativeMouseModeSupported) {
++        showToast(translate('rel-mouse-not-supported-peer-tip'));
++        return false;
++      }
++      final prevCursorLockEnabled = cursorLock.cursorLockEnabled.value;
++      final prevLockSuspended = cursorLock.lockSuspended.value;
++      if (isDesktop) {
++        unawaited(cursorLock.setRelativeMouseMode(true));
++      }
++      final ok = _relativeMouse.setRelativeMouseMode(true);
++      if (!ok && isDesktop) {
++        if (!prevCursorLockEnabled) {
++          unawaited(cursorLock.disableLockPermanently(
++              reason: 'relative_enable_failed', showHint: false));
++        } else {
++          unawaited(cursorLock.setRelativeMouseMode(false));
++          cursorLock.lockSuspended.value = prevLockSuspended;
++        }
++      }
++      return ok;
++    } else {
++      final ok = _relativeMouse.setRelativeMouseMode(false);
++      if (isDesktop) {
++        unawaited(cursorLock.setRelativeMouseMode(false));
++      }
++      return ok;
++    }
+   }
+ 
+-  /// Exit relative mouse mode and release all modifier keys to the remote.
+-  /// This is called when the user presses the exit shortcut (Ctrl+Alt on Win/Linux, Cmd+G on macOS).
+-  /// We need to send key-up events for all modifiers because the shortcut itself may have
+-  /// blocked some key events, leaving the remote in a state where modifiers are stuck.
+-  void exitRelativeMouseModeWithKeyRelease() {
+-    if (!_relativeMouse.enabled.value) return;
++  Future<void> loadMouseSensitivity() => cursorLock.loadSensitivity();
++
++  Future<void> reloadGlobalMouseSensitivityIfNoPeerOverride() =>
++      cursorLock.reloadGlobalSensitivityIfNoPeerOverride();
++
++  Future<void> setMouseSensitivity(double value) =>
++      cursorLock.setMouseSensitivity(value);
++
++  Future<bool> setCursorLockEnabled(bool enabled, {bool showHint = true}) async {
++    if (!enabled && relativeMouseMode.value) {
++      _relativeMouse.setRelativeMouseMode(false);
++    }
++    return cursorLock.setCursorLockEnabled(enabled, showHint: showHint);
++  }
++
++  Future<void> toggleCursorLock({bool showHint = true}) =>
++      setCursorLockEnabled(!cursorLockEnabled.value, showHint: showHint);
++
++  void updateRemoteVideoRect(Rect rect) => cursorLock.updateVideoRect(rect);
++
++  void setPointerInsideRemoteArea(bool inside) =>
++      cursorLock.setPointerInsideRemoteArea(inside);
++
++  Future<void> tempUnlockCursor({
++    String reason = 'ctrl_alt',
++    bool showHint = true,
++  }) =>
++      cursorLock.tempUnlock(reason: reason, showHint: showHint);
++
++  Future<void> suspendCursorLockBySystemHotkey({
++    String reason = 'system_hotkey',
++  }) =>
++      cursorLock.suspendBySystemHotkey(reason: reason);
++
++  Future<void> suspendCursorLockByBlurOrTabSwitch({
++    String reason = 'blur_or_tab_switch',
++  }) =>
++      cursorLock.suspendByBlurOrTabSwitch(reason: reason);
++
++  Future<bool> reengageCursorLockOnCanvasClick() =>
++      cursorLock.reengageOnCanvasClick();
++
++  Future<void> disableCursorLockPermanently({
++    String reason = 'disable_lock',
++    bool showHint = true,
++    bool releaseModifiers = false,
++  }) async {
++    await cursorLock.disableLockPermanently(
++      reason: reason,
++      showHint: showHint,
++      releaseModifiers: releaseModifiers,
++    );
++  }
++
++  Future<void> onPermissionRevoked({bool showHint = true}) async {
++    await cursorLock.onPermissionRevoked(showHint: showHint);
++  }
+ 
+-    // First, send release events for all modifier keys to the remote.
+-    // This ensures the remote doesn't have stuck modifier keys after exiting.
+-    // Use press: false, down: false to send key-up events without modifiers attached.
+-    final modifiersToRelease = [
++  /// Sends key-up events for all modifier keys to the remote and clears local
++  /// modifier tracking so remote modifiers never stick across lock transitions.
++  void releaseRemoteModifiers() {
++    if (!keyboardPerm || isViewCamera) {
++      resetModifiers();
++      return;
++    }
++
++    const modifiersToRelease = [
+       'Control_L',
+       'Control_R',
+       'Alt_L',
+       'Alt_R',
+       'Shift_L',
+       'Shift_R',
+-      'Meta_L', // Command/Super left
+-      'Meta_R', // Command/Super right
++      'Meta_L',
++      'Meta_R',
+     ];
+ 
+     for (final key in modifiersToRelease) {
+@@ -1574,14 +1791,25 @@ class InputModel {
+       );
+     }
+ 
+-    // Reset local modifier state
++    toReleaseKeys.reset();
++    toReleaseRawKeys.reset();
+     resetModifiers();
++  }
++
++  /// Exit relative mouse mode and release all modifier keys to the remote.
++  void exitRelativeMouseModeWithKeyRelease() {
++    if (!_relativeMouse.enabled.value) return;
++    releaseRemoteModifiers();
++    setRelativeMouseMode(false);
++  }
+ 
+-    // Now exit relative mouse mode
+-    _relativeMouse.setRelativeMouseMode(false);
++  void disposeCursorLock() {
++    cursorLock.dispose();
+   }
+ 
+   void disposeRelativeMouseMode() {
++    disposeCursorLock();
++    _consumedReengagePointerIds.clear();
+     _relativeMouse.dispose();
+     onRelativeMouseModeDisabled = null;
+     // Cancel the relative mouse mode observer and clean up global state.
+@@ -1594,10 +1822,12 @@ class InputModel {
+   }
+ 
+   void onWindowBlur() {
++    unawaited(cursorLock.suspendByBlurOrTabSwitch(reason: 'window_blur'));
+     _relativeMouse.onWindowBlur();
+   }
+ 
+   void onWindowFocus() {
++    cursorLock.onWindowFocus();
+     _relativeMouse.onWindowFocus();
+   }
+ 
+@@ -1605,6 +1835,9 @@ class InputModel {
+     _stopFling = true;
+     if (isViewOnly && !showMyCursor) return;
+     if (e.kind != ui.PointerDeviceKind.mouse) return;
++    if (_consumedReengagePointerIds.contains(e.pointer)) {
++      return;
++    }
+ 
+     // May fix https://github.com/rustdesk/rustdesk/issues/13009
+     if (isIOS && e.synthesized && e.position == Offset.zero && e.buttons == 0) {
+@@ -1845,6 +2078,15 @@ class InputModel {
+       }
+       _lastMouseDownTimeMs = nowMs;
+       _lastMouseDownPos = e.position;
++      _consumedReengagePointerIds.remove(e.pointer);
++      final insideVideoRect = cursorLock.videoRect == Rect.zero ||
++          cursorLock.videoRect.inflate(1.0).contains(e.position);
++      if (insideVideoRect && cursorLock.reengageOnCanvasClickSync()) {
++        if (cursorLock.relativeMouseMode.value) {
++          _consumedReengagePointerIds.add(e.pointer);
++          return;
++        }
++      }
+     }
+ 
+     if (_relativeMouse.enabled.value) {
+@@ -1883,6 +2125,9 @@ class InputModel {
+     }
+ 
+     if (e.kind != ui.PointerDeviceKind.mouse) return;
++    if (_consumedReengagePointerIds.remove(e.pointer)) {
++      return;
++    }
+     if (isPhysicalMouse.value) {
+       // In relative mouse mode, send button events without position.
+       // Use _relativeMouse.enabled.value consistently with the guard above.
+@@ -1900,6 +2145,9 @@ class InputModel {
+     if (isViewOnly && !showMyCursor) return;
+     if (isViewCamera) return;
+     if (e.kind != ui.PointerDeviceKind.mouse) return;
++    if (_consumedReengagePointerIds.contains(e.pointer)) {
++      return;
++    }
+ 
+     if (_relativeMouse.enabled.value) {
+       _relativeMouse.updatePointerRegionTopLeftGlobal(e);
 diff --git a/flutter/lib/models/model.dart b/flutter/lib/models/model.dart
-index f20127f..25b143b 100644
+index f20127f..4378572 100644
 --- a/flutter/lib/models/model.dart
 +++ b/flutter/lib/models/model.dart
 @@ -43,6 +43,7 @@ import '../utils/image.dart' as img;
@@ -1939,7 +3648,264 @@ index f20127f..25b143b 100644
  import 'package:flutter_hbb/utils/scale.dart';
  
  import 'package:flutter_hbb/generated_bridge.dart'
-@@ -4074,10 +4075,45 @@ class FFI {
+@@ -230,14 +231,13 @@ class FfiModel with ChangeNotifier {
+       KeyboardEnabledState.find(id).value = _permissions['keyboard'] != false;
+     }
+ 
+-    // If keyboard permission was revoked while relative mouse mode is active,
+-    // forcefully disable relative mouse mode to prevent the user from being trapped.
++    // If keyboard permission was revoked while lock or relative mouse mode is active,
++    // forcefully release cursor lock to prevent the user from being trapped.
+     final hasKeyboardPerm = _permissions['keyboard'] != false;
+     if (hadKeyboardPerm && !hasKeyboardPerm) {
+       final inputModel = parent.target?.inputModel;
+-      if (inputModel != null && inputModel.relativeMouseMode.value) {
+-        inputModel.setRelativeMouseMode(false);
+-        showToast(translate('rel-mouse-permission-lost-tip'));
++      if (inputModel != null) {
++        unawaited(inputModel.onPermissionRevoked(showHint: true));
+       }
+     }
+ 
+@@ -469,8 +469,18 @@ class FfiModel with ChangeNotifier {
+         _handlePrinterRequest(evt, sessionId, peerId);
+       } else if (name == 'screenshot') {
+         _handleScreenshot(evt, sessionId, peerId);
++      } else if (name == 'temp_unlock_cursor') {
++        parent.target?.inputModel.tempUnlockCursor(
++            reason: evt['reason']?.toString() ?? 'ctrl_alt');
++      } else if (name == 'disable_cursor_lock') {
++        parent.target?.inputModel.disableCursorLockPermanently(
++            reason: evt['reason']?.toString() ?? 'ctrl_alt_l',
++            releaseModifiers: true);
++      } else if (name == 'system_hotkey_unlock') {
++        parent.target?.inputModel.suspendCursorLockBySystemHotkey(
++            reason: evt['reason']?.toString() ?? 'system_hotkey');
+       } else if (name == 'exit_relative_mouse_mode') {
+-        // Handle exit shortcut from rdev grab loop (Ctrl+Alt on Win/Linux, Cmd+G on macOS)
++        // Backward-compatible exit shortcut from rdev grab loop (e.g. Cmd+G on macOS)
+         parent.target?.inputModel.exitRelativeMouseModeWithKeyRelease();
+       } else if (name == kShortcutEventName) {
+         final action = evt['action'];
+@@ -906,14 +916,14 @@ class FfiModel with ChangeNotifier {
+       return;
+     }
+ 
+-    // Disable relative mouse mode on any error-type message to ensure cursor is released.
+-    // This includes connection errors, session-ending messages, elevation errors, etc.
++    // Disable cursor lock & relative mouse mode on any error-type message to ensure cursor is released.
+     // Safety: releasing pointer lock on errors prevents the user from being stuck.
+     if (title == 'Connection Error' ||
+         type == 'error' ||
+         type == 'restarting' ||
+         (type is String && type.contains('error'))) {
+-      parent.target?.inputModel.setRelativeMouseMode(false);
++      unawaited(parent.target?.inputModel.disableCursorLockPermanently(
++          reason: 'connection_error', showHint: false));
+     }
+ 
+     if (type == 're-input-password') {
+@@ -934,7 +944,8 @@ class FfiModel with ChangeNotifier {
+       // title/text for legacy UI and translation reuse; Flutter keeps the last
+       // frame briefly, then shows the Connecting overlay.
+       if (_restartReconnectDelayTimer == null) {
+-        parent.target?.inputModel.setRelativeMouseMode(false);
++        unawaited(parent.target?.inputModel.disableCursorLockPermanently(
++            reason: 'restarting', showHint: false));
+         _cancelPendingMonitorRestore();
+         bind.sessionReconnect(sessionId: sessionId, forceRelay: false);
+         clearPermissions();
+@@ -1118,8 +1129,9 @@ class FfiModel with ChangeNotifier {
+ 
+   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
+       bool forceRelay) {
+-    // Disable relative mouse mode before reconnecting to ensure cursor is released.
+-    parent.target?.inputModel.setRelativeMouseMode(false);
++    // Disable cursor lock & relative mouse mode before reconnecting to ensure cursor is released.
++    unawaited(parent.target?.inputModel.disableCursorLockPermanently(
++        reason: 'reconnect', showHint: false));
+     _cancelPendingMonitorRestore();
+     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
+     clearPermissions();
+@@ -1849,6 +1861,10 @@ class FfiModel with ChangeNotifier {
+     }
+     if (_viewOnly != value) {
+       _viewOnly = value;
++      if (value) {
++        unawaited(
++            parent.target?.inputModel.onPermissionRevoked(showHint: true));
++      }
+       notifyListeners();
+     }
+   }
+@@ -2258,6 +2274,7 @@ class CanvasModel with ChangeNotifier {
+   bool _locked = false;
+   double _devicePixelRatio = 1.0;
+   Size _size = Size.zero;
++  Size? _cachedWindowClientSize;
+   // the tabbar over the image
+   // double tabBarHeight = 0.0;
+   // the window border's width
+@@ -2348,13 +2365,40 @@ class CanvasModel with ChangeNotifier {
+   static double get bottomToEdge =>
+       isDesktop ? windowBorderWidth + kDragToResizeAreaPadding.bottom : 0;
+ 
+-  Size getSize() {
+-    final mediaData = MediaQueryData.fromView(ui.window);
+-    final size = mediaData.size;
++  Size? get cachedWindowClientSize => _cachedWindowClientSize;
++
++  static Size _fallbackWindowLogicalSize() {
++    final view = ui.PlatformDispatcher.instance.views.firstOrNull;
++    if (view != null && view.devicePixelRatio > 0) {
++      return view.physicalSize / view.devicePixelRatio;
++    }
++    final desktop = (isDesktop || isWebDesktop);
++    return Size(
++      (desktop ? kDesktopDefaultDisplayWidth : kMobileDefaultDisplayWidth)
++          .toDouble(),
++      (desktop ? kDesktopDefaultDisplayHeight : kMobileDefaultDisplayHeight)
++          .toDouble(),
++    );
++  }
++
++  static double _fallbackDevicePixelRatio() {
++    final view = ui.PlatformDispatcher.instance.views.firstOrNull;
++    if (view != null && view.devicePixelRatio > 0) {
++      return view.devicePixelRatio;
++    }
++    return 1.0;
++  }
++
++  Size getSize({Size? windowClientSize}) {
++    final view = ui.PlatformDispatcher.instance.views.firstOrNull;
++    final mediaData = view != null ? MediaQueryData.fromView(view) : null;
++    final size = windowClientSize ??
++        _cachedWindowClientSize ??
++        _fallbackWindowLogicalSize();
+     // If minimized, w or h may be negative here.
+     double w = size.width - leftToEdge - rightToEdge;
+     double h = size.height - topToEdge - bottomToEdge;
+-    if (isMobile) {
++    if (isMobile && mediaData != null) {
+       // Account for horizontal safe area insets on both orientations.
+       w = w - mediaData.padding.left - mediaData.padding.right;
+       // Vertically, subtract the bottom keyboard inset (viewInsets.bottom) and any
+@@ -2389,18 +2433,39 @@ class CanvasModel with ChangeNotifier {
+   double getAdjustY() {
+     final bottom =
+         parent.target?.cursorModel.keyHelpToolsRectToAdjustCanvas?.bottom ?? 0;
+-    return max(bottom - MediaQueryData.fromView(ui.window).padding.top, 0);
++    final view = ui.PlatformDispatcher.instance.views.firstOrNull;
++    final topPadding = view != null ? MediaQueryData.fromView(view).padding.top : 0.0;
++    return max(bottom - topPadding, 0);
+   }
+ 
+-  updateSize() => _size = getSize();
++  updateSize({Size? windowClientSize}) {
++    if (windowClientSize != null) {
++      _cachedWindowClientSize = windowClientSize;
++    }
++    _size = getSize(windowClientSize: windowClientSize);
++  }
+ 
+-  updateViewStyle({refreshMousePos = true, notify = true}) async {
++  updateViewStyle({
++    bool refreshMousePos = true,
++    bool notify = true,
++    Size? windowClientSize,
++    double? devicePixelRatio,
++  }) async {
+     final style = await bind.sessionGetViewStyle(sessionId: sessionId);
+     if (style == null) {
+       return;
+     }
+ 
+-    updateSize();
++    if (windowClientSize != null) {
++      _cachedWindowClientSize = windowClientSize;
++    }
++    final effectiveDpr = (devicePixelRatio != null && devicePixelRatio > 0)
++        ? devicePixelRatio
++        : (_cachedWindowClientSize != null
++            ? _devicePixelRatio
++            : _fallbackDevicePixelRatio());
++
++    updateSize(windowClientSize: windowClientSize);
+     final displayWidth = getDisplayWidth();
+     final displayHeight = getDisplayHeight();
+     final viewStyle = ViewStyle(
+@@ -2417,7 +2482,7 @@ class CanvasModel with ChangeNotifier {
+     // allow updates to proceed when style == kRemoteViewStyleCustom, even if the
+     // rest of the ViewStyle fields are unchanged.
+     if (_lastViewStyle == viewStyle &&
+-        _devicePixelRatio == ui.window.devicePixelRatio &&
++        _devicePixelRatio == effectiveDpr &&
+         style != kRemoteViewStyleCustom) {
+       return;
+     }
+@@ -2438,7 +2503,7 @@ class CanvasModel with ChangeNotifier {
+       }
+     }
+ 
+-    _devicePixelRatio = ui.window.devicePixelRatio;
++    _devicePixelRatio = effectiveDpr;
+     if (kIgnoreDpi) {
+       if (style == kRemoteViewStyleOriginal) {
+         _scale = 1.0 / _devicePixelRatio;
+@@ -2553,8 +2618,12 @@ class CanvasModel with ChangeNotifier {
+     if (parent.target?.ffiModel.viewOnly == true) return;
+     // If keyboard is not permitted, do not move cursor when mouse is moving.
+     if (parent.target != null && parent.target!.ffiModel.keyboard) {
+-      // Draw cursor if is not desktop.
+-      if (!(isDesktop || isWebDesktop)) {
++      final inputModel = parent.target!.inputModel;
++      final paintLockedCursor = !(isDesktop || isWebDesktop) ||
++          (inputModel.isActivelyLocked &&
++              !inputModel.relativeMouseMode.value &&
++              !cursorEmbedded);
++      if (paintLockedCursor) {
+         parent.target!.cursorModel.moveLocal(x, y);
+       } else {
+         try {
+@@ -2770,7 +2839,9 @@ class CanvasModel with ChangeNotifier {
+   // For reset canvas to the last view style
+   reset() {
+     _scale = _lastViewStyle.scale;
+-    _devicePixelRatio = ui.window.devicePixelRatio;
++    if (_cachedWindowClientSize == null) {
++      _devicePixelRatio = _fallbackDevicePixelRatio();
++    }
+     if (kIgnoreDpi && _lastViewStyle.style == kRemoteViewStyleOriginal) {
+       _scale = 1.0 / _devicePixelRatio;
+     }
+@@ -2784,6 +2855,7 @@ class CanvasModel with ChangeNotifier {
+     _y = 0;
+     _scale = 1.0;
+     _locked = false;
++    _cachedWindowClientSize = null;
+     _lastViewStyle = ViewStyle.defaultViewStyle();
+     _timerMobileFocusCanvasCursor?.cancel();
+     _timerMobileRestoreCanvasOffset?.cancel();
+@@ -3251,7 +3323,7 @@ class CursorModel with ChangeNotifier {
+   // For update pan (mobile), onOneFingerPanStart, onOneFingerPanUpdate, onHoldDragUpdate
+   Rect getVisibleRect() {
+     final size = parent.target?.canvasModel.getSize() ??
+-        MediaQueryData.fromView(ui.window).size;
++        CanvasModel._fallbackWindowLogicalSize();
+     final xoffset = parent.target?.canvasModel.x ?? 0;
+     final yoffset = parent.target?.canvasModel.y ?? 0;
+     final scale = parent.target?.canvasModel.scale ?? 1;
+@@ -3268,7 +3340,7 @@ class CursorModel with ChangeNotifier {
+     // _x = _displayOriginX - xoffset / scale + size.width / scale * 0.5;
+     // _y = _displayOriginY - yoffset / scale + size.height / scale * 0.5;
+     final size = parent.target?.canvasModel.getSize() ??
+-        MediaQueryData.fromView(ui.window).size;
++        CanvasModel._fallbackWindowLogicalSize();
+     final xoffset = (_displayOriginX - _x) * scale + size.width * 0.5;
+     final yoffset = (_displayOriginY - _y) * scale + size.height * 0.5;
+     return Offset(xoffset, yoffset);
+@@ -4074,10 +4146,45 @@ class FFI {
  
    // Terminal model registry for multiple terminals
    final Map<int, TerminalModel> _terminalModels = {};
@@ -1985,7 +3951,7 @@ index f20127f..25b143b 100644
    FFI(SessionID? sId) {
      sessionId = sId ?? (isDesktop ? Uuid().v4obj() : _constSessionId);
      imageModel = ImageModel(WeakReference(this));
-@@ -4168,7 +4204,6 @@ class FFI {
+@@ -4168,7 +4275,6 @@ class FFI {
      // If tabWindowId != null, this session is a "tab -> window" one.
      // Else this session is a new one.
      if (isNewPeer) {
@@ -1993,7 +3959,7 @@ index f20127f..25b143b 100644
        final addRes = bind.sessionAddSync(
          sessionId: sessionId,
          id: id,
-@@ -4184,6 +4219,32 @@ class FFI {
+@@ -4184,6 +4290,32 @@ class FFI {
          connToken: connToken,
          loginMethod: loginMethod,
        );
@@ -2026,6 +3992,14 @@ index f20127f..25b143b 100644
      } else if (display != null) {
        if (displays == null) {
          debugPrint(
+@@ -4213,6 +4345,7 @@ class FFI {
+ 
+     if (isDesktop) {
+       inputModel.updateTrackpadSpeed();
++      unawaited(inputModel.loadMouseSensitivity());
+     }
+ 
+     // CAUTION: `sessionStart()` and `sessionStartWithDisplays()` are an async functions.
 diff --git a/flutter/lib/models/native_model.dart b/flutter/lib/models/native_model.dart
 index a5307fb..41a9394 100644
 --- a/flutter/lib/models/native_model.dart
@@ -2040,6 +4014,531 @@ index a5307fb..41a9394 100644
          await _ffiBind.cmInit();
        }
        await _ffiBind.mainDeviceId(id: id);
+diff --git a/flutter/lib/models/relative_mouse_model.dart b/flutter/lib/models/relative_mouse_model.dart
+index 2673cb8..97ca173 100644
+--- a/flutter/lib/models/relative_mouse_model.dart
++++ b/flutter/lib/models/relative_mouse_model.dart
+@@ -27,6 +27,10 @@ class RelativeMouseModel {
+ 
+   final bool Function() getPointerInsideImage;
+   final void Function(bool inside) setPointerInsideImage;
++  final bool Function()? isRawInputActive;
++  final bool Function()? isLockSuspended;
++  final bool Function()? isWindowsNativeHost;
++  final bool showEnableTip;
+ 
+   RelativeMouseModel({
+     required this.sessionId,
+@@ -38,9 +42,31 @@ class RelativeMouseModel {
+     required this.modify,
+     required this.getPointerInsideImage,
+     required this.setPointerInsideImage,
+-  });
++    this.isRawInputActive,
++    this.isLockSuspended,
++    this.isWindowsNativeHost,
++    this.showEnableTip = true,
++    double sensitivity = RelativeMouseAccumulator.defaultSensitivity,
++  }) {
++    _accumulator.sensitivity = sensitivity;
++  }
+ 
+   final RelativeMouseAccumulator _accumulator = RelativeMouseAccumulator();
++  bool rawInputActive = false;
++  bool lockSuspended = false;
++
++  bool get _hasWindowsNativeHost =>
++      isWindows && !isWeb && ((isWindowsNativeHost?.call() ?? false) || rawInputActive);
++
++  bool get _useRawInput =>
++      isWindows && !isWeb && (isRawInputActive?.call() ?? rawInputActive);
++
++  bool get _isLockSuspended => isLockSuspended?.call() ?? lockSuspended;
++
++  double get sensitivity => _accumulator.sensitivity;
++  set sensitivity(double value) {
++    _accumulator.sensitivity = value;
++  }
+ 
+   // Native relative mouse mode support (macOS only)
+   // Uses CGAssociateMouseAndMouseCursorPosition to lock cursor and NSEvent monitor for raw delta.
+@@ -151,12 +177,6 @@ class RelativeMouseModel {
+   // Last pointer position in LOCAL widget coordinates (fallback when center is not ready).
+   Offset? _lastPointerLocalPos;
+ 
+-  // Track whether we currently have an OS-level cursor clip active (Windows only).
+-  // TODO(accuracy): Revisit window/client/border clipping math if users report misaligned
+-  // clipping on custom or maximized window decorations. Consider using platform APIs
+-  // (e.g. GetClientRect on Windows) instead of Flutter's window coordinates.
+-  bool _cursorClipApplied = false;
+-
+   // Track whether a recenter operation is in progress to prevent overlapping calls.
+   bool _recenterInProgress = false;
+ 
+@@ -314,41 +334,73 @@ class RelativeMouseModel {
+     // Keep the shared pointer-in-image flag in sync.
+     setPointerInsideImage(enter);
+ 
+-    // macOS native mode: cursor is locked by CGAssociateMouseAndMouseCursorPosition,
+-    // no need for recenter logic.
+-    if (_isNativeRelativeMouseModeActive) {
++    if (_isLockSuspended) {
++      pauseForSuspend();
++      return;
++    }
++
++    // macOS native mode & Windows Raw Input mode: OS host handles confinement/deltas.
++    if (_isNativeRelativeMouseModeActive || _useRawInput) {
+       return;
+     }
+ 
+     if (!enter) {
+-      _releaseCursorClip();
+       return;
+     }
+ 
+-    // Windows: clip cursor to window rect
+-    // Linux: use recenter method
++    // Non-Windows fallback: use recenter method
+     updatePointerLockCenter().then((_) {
+       _recenterMouse();
+     });
+   }
+ 
++  void pauseForSuspend() {
++    _throttleTimer?.cancel();
++    _throttleTimer = null;
++    _pendingDeltaX = 0;
++    _pendingDeltaY = 0;
++    _accumulator.reset();
++    _lastPointerLocalPos = null;
++    _awaitingRecenterArrival = false;
++    _recenterRequestedAt = null;
++    if (_isNativeRelativeMouseModeActive) {
++      _disableNativeRelativeMouseMode();
++    }
++  }
++
++  void resumeAfterSuspend() {
++    if (!enabled.value || _isLockSuspended) return;
++    _lastPointerLocalPos = null;
++    _awaitingRecenterArrival = false;
++    _recenterRequestedAt = null;
++    _accumulator.reset();
++    if (isMacOS && !_isNativeRelativeMouseModeActive) {
++      unawaited(_enableNativeRelativeMouseMode());
++    } else if (!_useRawInput) {
++      updatePointerLockCenter();
++    }
++  }
++
+   void onWindowBlur() {
+     if (!enabled.value) return;
+ 
+     // Focus can change while the pointer is outside the window (e.g. taskbar activation).
+     // Do not rely on the previous "pointer inside" state across focus boundaries.
+     setPointerInsideImage(false);
+-    // macOS native mode: don't call _releaseCursorClip as it would break CGAssociateMouseAndMouseCursorPosition
+-    if (!_isNativeRelativeMouseModeActive) {
+-      _releaseCursorClip();
+-    }
++    pauseForSuspend();
+   }
+ 
+   void onWindowFocus() {
+     if (!enabled.value) return;
+ 
+-    // macOS native mode: cursor is already locked
+-    if (_isNativeRelativeMouseModeActive) {
++    if (_isLockSuspended) {
++      setPointerInsideImage(false);
++      pauseForSuspend();
++      return;
++    }
++
++    // macOS native mode & Windows Raw Input mode: host handles cursor state.
++    if (_isNativeRelativeMouseModeActive || _useRawInput) {
+       setPointerInsideImage(false);
+       return;
+     }
+@@ -362,7 +414,6 @@ class RelativeMouseModel {
+     // Fail-safe: keep cursor usable on focus gain. Pointer lock will be re-engaged
+     // on the next pointer enter/move/hover inside the remote image.
+     setPointerInsideImage(false);
+-    _releaseCursorClip();
+ 
+     // Best-effort: refresh center so the next engage is immediate.
+     updatePointerLockCenter();
+@@ -379,7 +430,7 @@ class RelativeMouseModel {
+     setRelativeMouseMode(!enabled.value);
+   }
+ 
+-  bool setRelativeMouseMode(bool value) {
++  bool setRelativeMouseMode(bool value, {bool forceCleanup = false}) {
+     // Web is not supported due to Pointer Lock API integration complexity with Flutter's input system
+     if (isWeb) {
+       return false;
+@@ -390,8 +441,8 @@ class RelativeMouseModel {
+         return false;
+       }
+ 
+-      if (isDesktop && _imageWidgetSize == null) {
+-        // Desktop only: Ensure image widget size is available for proper center calculation.
++      if (isDesktop && !_hasWindowsNativeHost && _imageWidgetSize == null) {
++        // Desktop non-RawInput only: Ensure image widget size is available for center calculation.
+         showToast(translate('rel-mouse-not-ready-tip'));
+         return false;
+       }
+@@ -422,23 +473,25 @@ class RelativeMouseModel {
+               // Note: _enableNativeRelativeMouseMode already handles its own cleanup on failure
+             });
+           } else {
+-            // Windows/Linux: Use Flutter-based cursor recenter approach
+-            if (!getPointerInsideImage()) {
+-              _releaseCursorClip();
+-            }
+-
+-            updatePointerLockCenter().then((_) => _recenterMouse()).then((_) {
+-              if (_enableRequestId != requestId) {
+-                return;
+-              }
+-              _completeEnableRelativeMouseMode();
+-            }).catchError((e) {
+-              if (_enableRequestId != requestId) {
+-                return;
++            if (_hasWindowsNativeHost) {
++              if (_enableRequestId == requestId) {
++                _completeEnableRelativeMouseMode();
+               }
+-              debugPrint('[RelMouse] Platform setup failed: $e');
+-              _resetState();
+-            });
++            } else {
++              // Non-Windows fallback: Flutter-based cursor recenter approach
++              updatePointerLockCenter().then((_) => _recenterMouse()).then((_) {
++                if (_enableRequestId != requestId) {
++                  return;
++                }
++                _completeEnableRelativeMouseMode();
++              }).catchError((e) {
++                if (_enableRequestId != requestId) {
++                  return;
++                }
++                debugPrint('[RelMouse] Platform setup failed: $e');
++                _resetState();
++              });
++            }
+           }
+         } else {
+           // Mobile: enable immediately (no platform-specific setup needed)
+@@ -448,7 +501,7 @@ class RelativeMouseModel {
+         _disableWithCleanup();
+         return false;
+       }
+-    } else {
++    } else if (enabled.value || forceCleanup) {
+       // Best-effort marker for Rust rdev grab loop (ESC behavior).
+       // Bypass keyboardPerm check to ensure Rust state is always synced,
+       // even if permission was revoked while relative mode was active.
+@@ -466,8 +519,6 @@ class RelativeMouseModel {
+           // macOS: Disable native relative mouse mode
+           // This already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
+           _disableNativeRelativeMouseMode();
+-        } else {
+-          _releaseCursorClip();
+         }
+       }
+       enabled.value = false;
+@@ -483,7 +534,7 @@ class RelativeMouseModel {
+     enabled.value = true;
+ 
+     // Show toast notification so user knows how to exit relative mouse mode (desktop only).
+-    if (isDesktop) {
++    if (isDesktop && showEnableTip) {
+       showToast(
+           translate('rel-mouse-exit-{${isMacOS ? "Cmd+G" : "Ctrl+Alt"}}-tip'),
+           alignment: Alignment.center);
+@@ -507,26 +558,75 @@ class RelativeMouseModel {
+     });
+   }
+ 
+-  // Flag to skip the first mouse move event after recenter (it's the recenter itself).
+-  bool _skipNextMouseMove = false;
++  /// Tolerance (in logical pixels) around [_pointerLockCenterLocal] used to
++  /// detect and absorb OS cursor recenter warp events without emitting a jump.
++  static const double recenterDistanceThreshold = 2.0;
++  static const int _recenterExpireMs = 250;
++
++  bool _awaitingRecenterArrival = false;
++  DateTime? _recenterRequestedAt;
++
++  @visibleForTesting
++  bool get isAwaitingRecenterArrival => _awaitingRecenterArrival;
++
++  /// Marks an imminent recenter warp to [centerLocal] (or current
++  /// [_pointerLockCenterLocal]) so arrival within [recenterDistanceThreshold]
++  /// resets baseline tracking with zero jump delta.
++  @visibleForTesting
++  void markRecenterPending({Offset? centerLocal}) {
++    if (centerLocal != null) {
++      _pointerLockCenterLocal = centerLocal;
++    }
++    _awaitingRecenterArrival = true;
++    _recenterRequestedAt = DateTime.now();
++  }
++
++  bool _consumeIfRecenterArrival(Offset localPosition) {
++    if (!_awaitingRecenterArrival) return false;
++    final requestedAt = _recenterRequestedAt;
++    if (requestedAt != null &&
++        DateTime.now().difference(requestedAt).inMilliseconds >
++            _recenterExpireMs) {
++      _awaitingRecenterArrival = false;
++      _recenterRequestedAt = null;
++      return false;
++    }
++    final center = _pointerLockCenterLocal;
++    if (center != null &&
++        (localPosition - center).distance <= recenterDistanceThreshold) {
++      _awaitingRecenterArrival = false;
++      _recenterRequestedAt = null;
++      _lastPointerLocalPos = localPosition;
++      _accumulator.reset();
++      return true;
++    }
++    return false;
++  }
+ 
+   /// Handle relative mouse movement based on current local pointer position.
+   /// Returns true if the event was handled in relative mode, false otherwise.
+   bool handleRelativeMouseMove(Offset localPosition) {
+     if (!enabled.value) return false;
+ 
+-    // macOS: Native mode handles delta via callback, skip Flutter-based handling.
+-    if (_isNativeRelativeMouseModeActive) {
++    // While cursor lock is suspended (Ctrl+Alt temp unlock, hotkey, blur, etc.),
++    // do not emit relative deltas or recenter/warp the local cursor.
++    if (_isLockSuspended) {
++      pauseForSuspend();
++      return true;
++    }
++
++    // Windows C++ Raw Input (WM_INPUT) & macOS native mode handle deltas directly.
++    // Ignore Flutter pointer move deltas so deltas are never double-counted.
++    if (_useRawInput || _isNativeRelativeMouseModeActive) {
+       return true;
+     }
+ 
+     // Pointer move/hover implies we're inside the remote image.
+     _ensurePointerLockEngaged();
+ 
+-    // Skip the mouse move event triggered by recenter operation itself.
+-    if (_skipNextMouseMove) {
+-      _skipNextMouseMove = false;
+-      _lastPointerLocalPos = localPosition;
++    // Absorb the warp event triggered by recentering near centerLocal so
++    // recentering never introduces a jump delta.
++    if (_consumeIfRecenterArrival(localPosition)) {
+       return true;
+     }
+ 
+@@ -572,7 +672,7 @@ class RelativeMouseModel {
+   }
+ 
+   void sendRelativeMouseMove(double dx, double dy) {
+-    if (!isDesktop) return;
++    if (!isDesktop || _useRawInput || _isLockSuspended) return;
+ 
+     final delta = _accumulator.add(dx, dy, maxDelta: kMaxRelativeMouseDelta);
+     if (delta == null) return;
+@@ -588,7 +688,7 @@ class RelativeMouseModel {
+   }
+ 
+   Future<void> _flushPendingDelta() async {
+-    if (!isDesktop) return;
++    if (!isDesktop || _useRawInput || _isLockSuspended) return;
+     if (_pendingDeltaX == 0 && _pendingDeltaY == 0) return;
+ 
+     final x = _pendingDeltaX;
+@@ -661,8 +761,10 @@ class RelativeMouseModel {
+ 
+   /// Send mouse button event without position (for relative mouse mode).
+   Future<void> sendRelativeMouseButton(Map<String, dynamic> evt) async {
+-    if (!enabled.value) return;
+-    _ensurePointerLockEngaged();
++    if (!enabled.value || _isLockSuspended) return;
++    if (!_useRawInput) {
++      _ensurePointerLockEngaged();
++    }
+ 
+     final rawType = evt['type'];
+     final rawButtons = evt['buttons'];
+@@ -721,6 +823,7 @@ class RelativeMouseModel {
+   /// Recenter the cursor to the pointer lock center.
+   /// Fire-and-forget safe: prevents overlapping calls and catches errors internally.
+   Future<void> _recenterMouse() async {
++    if (_useRawInput || _isLockSuspended) return;
+     // Prevent overlapping recenter operations under high-frequency mouse moves.
+     if (_recenterInProgress) return;
+     _recenterInProgress = true;
+@@ -743,8 +846,9 @@ class RelativeMouseModel {
+           y: center.dy.toInt(),
+         );
+         if (ok) {
+-          // Skip the next mouse move event - it's triggered by the recenter itself.
+-          _skipNextMouseMove = true;
++          // Absorb the warp arrival near _pointerLockCenterLocal instead of
++          // relying on a single-event boolean flag that races with queued moves.
++          markRecenterPending();
+           return;
+         }
+ 
+@@ -765,7 +869,7 @@ class RelativeMouseModel {
+   }
+ 
+   Future<void> updatePointerLockCenter({Offset? localCenter}) async {
+-    if (!isDesktop) return;
++    if (!isDesktop || _useRawInput || _isLockSuspended) return;
+ 
+     // Null safety check for kWindowId.
+     if (kWindowId == null) {
+@@ -872,14 +976,9 @@ class RelativeMouseModel {
+         );
+       }
+ 
+-      if (enabled.value && isWindows && getPointerInsideImage()) {
+-        _applyCursorClipForFrame(frame);
+-      } else if (enabled.value && isWindows && _cursorClipApplied) {
+-        // Only release if we actually have a clip applied to avoid redundant FFI calls.
+-        _releaseCursorClip();
+-      }
+       // macOS: no clip_cursor (CGAssociateMouseAndMouseCursorPosition stops mouse events)
+-      // Instead, we use recenter method like other platforms.
++      // Windows: ClipCursor is managed by CursorLockModel + C++ RemotoInputHost.
++      // Non-Windows fallback uses recenter method.
+     } catch (e) {
+       if (enabled.value) {
+         _disableWithCleanup();
+@@ -891,16 +990,14 @@ class RelativeMouseModel {
+   }
+ 
+   void _ensurePointerLockEngaged() {
+-    if (!enabled.value) return;
+-    if (!isDesktop) return;
++    if (!enabled.value || _isLockSuspended) return;
++    if (!isDesktop || _useRawInput) return;
+ 
+     setPointerInsideImage(true);
+ 
+     final needsCenter =
+         _pointerLockCenterLocal == null || _pointerLockCenterScreen == null;
+-    // Windows only: cursor clip
+-    final needsClip = isWindows && !_cursorClipApplied;
+-    if (needsCenter || needsClip) {
++    if (needsCenter) {
+       updatePointerLockCenter()
+           .then((_) => _recenterMouse())
+           .catchError((Object e, StackTrace st) {
+@@ -910,78 +1007,6 @@ class RelativeMouseModel {
+     }
+   }
+ 
+-  void _applyCursorClipForFrame(Rect frame) {
+-    if (!isWindows) return;
+-
+-    // Use PlatformDispatcher to get the device pixel ratio for proper scaling.
+-    final view = ui.PlatformDispatcher.instance.views.firstOrNull;
+-    final scale = view?.devicePixelRatio ?? 1.0;
+-
+-    // Get the Flutter view's physical size (client area in pixels).
+-    final clientPhysical = view?.physicalSize ?? ui.Size.zero;
+-
+-    // Calculate the non-client area (OS window title bar, borders).
+-    // frame includes the entire window (title bar + borders + client area).
+-    final extraW = frame.width - clientPhysical.width;
+-    final extraH = frame.height - clientPhysical.height;
+-
+-    // Assume symmetric horizontal borders.
+-    final borderX = extraW > 0 ? extraW / 2 : 0.0;
+-    // Bottom border is typically the same as side borders.
+-    final borderBottom = borderX;
+-    // OS window title bar height is the remaining vertical non-client space.
+-    final borderTop = extraH > borderBottom ? extraH - borderBottom : 0.0;
+-
+-    // Calculate client area top-left in screen coordinates.
+-    final clientTopLeftScreen =
+-        Offset(frame.left + borderX, frame.top + borderTop);
+-
+-    int left, top, right, bottom;
+-
+-    // If we have precise image widget info, clip to the remote image area.
+-    // This excludes the Flutter app's internal title bar and toolbar.
+-    if (_pointerRegionTopLeftGlobal != null &&
+-        _imageWidgetSize != null &&
+-        scale > 0) {
+-      // _pointerRegionTopLeftGlobal is in Flutter logical coordinates (relative to client area).
+-      // Convert to screen physical coordinates.
+-      left = (clientTopLeftScreen.dx + _pointerRegionTopLeftGlobal!.dx * scale)
+-          .toInt();
+-      top = (clientTopLeftScreen.dy + _pointerRegionTopLeftGlobal!.dy * scale)
+-          .toInt();
+-      right = (left + _imageWidgetSize!.width * scale).toInt();
+-      bottom = (top + _imageWidgetSize!.height * scale).toInt();
+-    } else {
+-      // Fallback: clip to client area (excluding OS window decorations).
+-      left = clientTopLeftScreen.dx.toInt();
+-      top = clientTopLeftScreen.dy.toInt();
+-      right = (frame.left + frame.width - borderX).toInt();
+-      bottom = (frame.top + frame.height - borderBottom).toInt();
+-    }
+-
+-    _cursorClipApplied = bind.mainClipCursor(
+-      left: left,
+-      top: top,
+-      right: right,
+-      bottom: bottom,
+-      enable: true,
+-    );
+-  }
+-
+-  void _releaseCursorClip() {
+-    if (!_cursorClipApplied) return;
+-    _cursorClipApplied = false;
+-    if (!isWindows) return;
+-
+-    bind.mainClipCursor(
+-      left: 0,
+-      top: 0,
+-      right: 0,
+-      bottom: 0,
+-      enable: false,
+-    );
+-  }
+-
+   void _resetState() {
+     // Flush any pending delta before clearing state.
+     // This ensures the last buffered movement is sent before values are zeroed.
+@@ -1007,9 +1032,9 @@ class RelativeMouseModel {
+     _pointerLockCenterScreen = null;
+     _pointerRegionTopLeftGlobal = null;
+     _lastPointerLocalPos = null;
+-    _skipNextMouseMove = false;
++    _awaitingRecenterArrival = false;
++    _recenterRequestedAt = null;
+     setPointerInsideImage(false);
+-    _cursorClipApplied = false;
+     _exitShortcutKeyDown = false;
+   }
+ 
+@@ -1030,8 +1055,6 @@ class RelativeMouseModel {
+     // This already calls CGAssociateMouseAndMouseCursorPosition(1) to re-associate mouse
+     if (isMacOS) {
+       _disableNativeRelativeMouseMode();
+-    } else {
+-      _releaseCursorClip();
+     }
+ 
+     _resetState();
 diff --git a/flutter/lib/models/server_model.dart b/flutter/lib/models/server_model.dart
 index 3e99be9..53e6728 100644
 --- a/flutter/lib/models/server_model.dart
@@ -2259,6 +4758,103 @@ index 3e99be9..53e6728 100644
 +    _model._onMainWindowFocusedOrRestored();
 +  }
 +}
+diff --git a/flutter/lib/utils/relative_mouse_accumulator.dart b/flutter/lib/utils/relative_mouse_accumulator.dart
+index 0b14264..daf8e8e 100644
+--- a/flutter/lib/utils/relative_mouse_accumulator.dart
++++ b/flutter/lib/utils/relative_mouse_accumulator.dart
+@@ -2,34 +2,79 @@
+ ///
+ /// Relative mouse mode uses integer deltas on the wire, but Flutter pointer deltas
+ /// are doubles. This accumulator preserves sub-pixel movement by carrying the
+-/// fractional remainder across events.
++/// fractional remainder across events and applies clamped sensitivity scaling.
+ class RelativeMouseDelta {
+   final int x;
+   final int y;
+ 
+   const RelativeMouseDelta(this.x, this.y);
++
++  @override
++  bool operator ==(Object other) =>
++      identical(this, other) ||
++      other is RelativeMouseDelta && x == other.x && y == other.y;
++
++  @override
++  int get hashCode => Object.hash(x, y);
++
++  @override
++  String toString() => 'RelativeMouseDelta($x, $y)';
+ }
+ 
+ /// Accumulates fractional mouse deltas and returns integer deltas when available.
+ class RelativeMouseAccumulator {
++  static const double minSensitivity = 0.2;
++  static const double defaultSensitivity = 1.0;
++  static const double maxSensitivity = 3.0;
++
+   double _fracX = 0.0;
+   double _fracY = 0.0;
++  double _sensitivity;
++
++  RelativeMouseAccumulator({double sensitivity = defaultSensitivity})
++      : _sensitivity = clampSensitivity(sensitivity);
++
++  static double clampSensitivity(double value) {
++    if (!value.isFinite) {
++      return defaultSensitivity;
++    }
++    return value.clamp(minSensitivity, maxSensitivity).toDouble();
++  }
++
++  double get sensitivity => _sensitivity;
++
++  set sensitivity(double value) {
++    _sensitivity = clampSensitivity(value);
++  }
++
++  double get fracX => _fracX;
++  double get fracY => _fracY;
+ 
+   /// Adds a delta and returns an integer delta when at least one axis reaches a
+   /// magnitude of 1px (after truncation towards zero).
+   ///
++  /// The delta is scaled by [sensitivity] if provided, otherwise by this
++  /// accumulator's [RelativeMouseAccumulator.sensitivity], both clamped to
++  /// `[0.2, 3.0]`.
++  ///
+   /// If [maxDelta] is > 0, the returned integer delta is clamped to
+-  /// [-maxDelta, maxDelta] on each axis.
++  /// `[-maxDelta, maxDelta]` on each axis while preserving the unsent remainder.
+   RelativeMouseDelta? add(
+     double dx,
+     double dy, {
+     required int maxDelta,
++    double? sensitivity,
+   }) {
+     // Guard against misuse: negative maxDelta would silently disable clamping.
+     assert(maxDelta >= 0, 'maxDelta must be non-negative');
+ 
+-    _fracX += dx;
+-    _fracY += dy;
++    final effectiveSensitivity =
++        sensitivity != null ? clampSensitivity(sensitivity) : _sensitivity;
++    final safeDx = dx.isFinite ? dx : 0.0;
++    final safeDy = dy.isFinite ? dy : 0.0;
++
++    _fracX += safeDx * effectiveSensitivity;
++    _fracY += safeDy * effectiveSensitivity;
+ 
+     int intX = _fracX.truncate();
+     int intY = _fracY.truncate();
+@@ -51,6 +96,8 @@ class RelativeMouseAccumulator {
+     return RelativeMouseDelta(intX, intY);
+   }
+ 
++  /// Clears any accumulated sub-pixel remainder so subsequent events start from
++  /// zero without emitting a jump. Preserves the configured [sensitivity].
+   void reset() {
+     _fracX = 0.0;
+     _fracY = 0.0;
 diff --git a/flutter/pubspec.lock b/flutter/pubspec.lock
 index 77a8af8..882722f 100644
 --- a/flutter/pubspec.lock
@@ -2297,10 +4893,24 @@ index 926941b..3c1cf7a 100644
  
  install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 diff --git a/flutter/windows/runner/CMakeLists.txt b/flutter/windows/runner/CMakeLists.txt
-index 2dbf0a9..04dfe42 100644
+index 2dbf0a9..0160481 100644
 --- a/flutter/windows/runner/CMakeLists.txt
 +++ b/flutter/windows/runner/CMakeLists.txt
-@@ -38,3 +38,14 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
+ add_executable(${BINARY_NAME} WIN32
+   "flutter_window.cpp"
+   "main.cpp"
++  "remoto_input_host.cpp"
+   "utils.cpp"
+   "win32_desktop.cpp"
+   "win32_window.cpp"
+@@ -33,8 +34,19 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
+ 
+ # Add dependency libraries and include directories. Add any application-specific
+ # dependencies here.
+-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
++target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app comctl32)
+ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
  
  # Run the Flutter tool portions of the build. This must not be removed.
  add_dependencies(${BINARY_NAME} flutter_assemble)
@@ -2339,6 +4949,29 @@ index 88d1854..540660c 100644
              VALUE "ProductVersion", VERSION_AS_STRING "\0"
          END
      END
+diff --git a/flutter/windows/runner/flutter_window.cpp b/flutter/windows/runner/flutter_window.cpp
+index e6617f3..5241eb9 100644
+--- a/flutter/windows/runner/flutter_window.cpp
++++ b/flutter/windows/runner/flutter_window.cpp
+@@ -17,6 +17,7 @@
+ #include <optional>
+ #include <memory>
+ 
++#include "remoto_input_host.h"
+ #include "win32_desktop.h"
+ 
+ namespace {
+@@ -153,8 +154,10 @@ bool FlutterWindow::OnCreate() {
+         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
+     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(
+         registry->GetRegistrarForPlugin("FlutterGpuTextureRendererPluginCApi"));
++    RemotoInputHost::Attach(flutter_view_controller);
+   });
+   SetChildContent(flutter_controller_->view()->GetNativeWindow());
++  RemotoInputHost::Attach(flutter_controller_.get());
+ 
+   // See the comment on kForceRedrawTimerId above.
+   flutter_controller_->engine()->SetNextFrameCallback(
 diff --git a/flutter/windows/runner/main.cpp b/flutter/windows/runner/main.cpp
 index 4ac6b99..47df7d1 100644
 --- a/flutter/windows/runner/main.cpp
@@ -4677,7 +7310,7 @@ index 2f4efad..c2743b6 100644
      use hbb_common::{bail, tokio, ResultType};
      use std::{
 diff --git a/src/flutter_ffi.rs b/src/flutter_ffi.rs
-index 6969ace..a901568 100644
+index 6969ace..9307275 100644
 --- a/src/flutter_ffi.rs
 +++ b/src/flutter_ffi.rs
 @@ -164,6 +164,11 @@ pub fn session_add_sync(
@@ -4692,12 +7325,48 @@ index 6969ace..a901568 100644
      let add_res = session_add(
          &session_id,
          &id,
-@@ -2728,6 +2733,91 @@ pub fn main_max_encrypt_len() -> SyncReturn<usize> {
+@@ -306,6 +311,7 @@ pub fn will_session_close_close_session(session_id: SessionID) -> SyncReturn<boo
+ }
+ 
+ pub fn session_close(session_id: SessionID) {
++    crate::remoto_input::on_session_closed(session_id);
+     if let Some(session) = sessions::remove_session_by_session_id(&session_id) {
+         sessions::close_other_connections_on_remote_desktop_window_close(&session);
+         crate::keyboard::shortcuts::clear_session_state(&session_id);
+@@ -1866,6 +1872,7 @@ pub fn cm_get_clients_length() -> usize {
+ }
+ 
+ pub fn main_init(app_dir: String, custom_client_config: String) {
++    crate::remoto_input::install_cursor_safety_hooks();
+     initialize(&app_dir, &custom_client_config);
+     crate::keyboard::shortcuts::reload_from_config();
+ }
+@@ -2728,6 +2735,111 @@ pub fn main_max_encrypt_len() -> SyncReturn<usize> {
      SyncReturn(max_encrypt_len())
  }
  
 +pub fn main_shutdown_and_exit_all() {
 +    crate::remoto_lifecycle::shutdown_and_exit_all();
++}
++
++pub fn session_set_cursor_lock_state(
++    session_id: SessionID,
++    configured: bool,
++    suspended: bool,
++    relative_active: bool,
++) -> SyncReturn<()> {
++    crate::remoto_input::set_cursor_lock_state(
++        Some(session_id),
++        configured,
++        suspended,
++        relative_active,
++    );
++    SyncReturn(())
++}
++
++pub fn main_emergency_release_cursor_lock() -> SyncReturn<()> {
++    crate::remoto_input::emergency_release_cursor_lock();
++    SyncReturn(())
 +}
 +
 +pub fn main_ensure_service_started() -> SyncReturn<bool> {
@@ -5871,6 +8540,919 @@ index b8f1017..53db522 100644
 +        .expect("stream_closed flag was not set promptly after stream drop");
 +    }
  }
+diff --git a/src/keyboard.rs b/src/keyboard.rs
+index a4b3b82..5fea0e5 100644
+--- a/src/keyboard.rs
++++ b/src/keyboard.rs
+@@ -36,30 +36,277 @@ const OS_LOWER_ANDROID: &str = "android";
+ #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+ static KEYBOARD_HOOKED: AtomicBool = AtomicBool::new(false);
+ 
+-// Track key down state for relative mouse mode exit shortcut.
+-// macOS: Cmd+G (track G key)
+-// Windows/Linux: Ctrl+Alt (track whichever modifier was pressed last)
++pub const REMOTO_PASSTHROUGH_EXTRA_INFO: usize = 0x5245_4D4F;
++
++#[allow(dead_code)]
++static PASSTHROUGH_INJECTING: AtomicBool = AtomicBool::new(false);
++
++static CURSOR_LOCK_CONFIGURED: AtomicBool = AtomicBool::new(false);
++static CURSOR_LOCK_SUSPENDED: AtomicBool = AtomicBool::new(false);
++static RELATIVE_MOUSE_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
++
++lazy_static::lazy_static! {
++    static ref CURSOR_LOCK_SESSION_ID: Mutex<Option<SessionID>> = Mutex::new(None);
++    static ref CHORD_STATE: Mutex<ChordStateMachine> = Mutex::new(ChordStateMachine::default());
++}
++
++// Track key down state for relative mouse mode exit shortcut on macOS (Cmd+G).
+ // This prevents the exit from retriggering on OS key-repeat.
+ #[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+ static EXIT_SHORTCUT_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+ 
+-// Track whether relative mouse mode is currently active.
+-// This is set by Flutter via set_relative_mouse_mode_state() and checked
+-// by the rdev grab loop to determine if exit shortcuts should be processed.
+-#[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+-static RELATIVE_MOUSE_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ChordAction {
++    None,
++    TempUnlock,
++    DisableLock,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SystemHotkey {
++    AltTab { shift: bool },
++    WinTab,
++    WinD,
++}
++
++#[derive(Debug, Default, Clone)]
++pub struct ChordStateMachine {
++    pub ctrl_left: bool,
++    pub ctrl_right: bool,
++    pub alt_left: bool,
++    pub alt_gr: bool,
++    pub shift_left: bool,
++    pub shift_right: bool,
++    pub meta_left: bool,
++    pub meta_right: bool,
++    pub is_0x021d_down: bool,
++    pub armed: bool,
++    pub tainted: bool,
++    pub ctrl_alt_l_down: bool,
++}
++
++impl ChordStateMachine {
++    pub fn reset_chord_flags(&mut self) {
++        self.armed = false;
++        self.tainted = false;
++        self.ctrl_alt_l_down = false;
++    }
++
++    pub fn on_key_event(
++        &mut self,
++        key: Key,
++        is_press: bool,
++        scan_code: u32,
++        lock_configured: bool,
++        lock_suspended: bool,
++        relative_active: bool,
++    ) -> (ChordAction, bool) {
++        // On Windows, AltGr emits a synthetic LeftControl with scan_code 0x021D before AltGr (0xE038).
++        // Never treat AltGr as Ctrl+Alt.
++        if scan_code == 0x021D {
++            self.is_0x021d_down = is_press;
++            if self.armed && is_press {
++                self.tainted = true;
++            }
++            return (ChordAction::None, false);
++        }
++
++        if key == Key::AltGr {
++            self.alt_gr = is_press;
++            if self.armed && is_press {
++                self.tainted = true;
++            }
++            return (ChordAction::None, false);
++        }
++
++        if !is_press {
++            if key == Key::KeyL && self.ctrl_alt_l_down {
++                self.ctrl_alt_l_down = false;
++                return (ChordAction::None, true);
++            }
++            match key {
++                Key::ControlLeft => self.ctrl_left = false,
++                Key::ControlRight => self.ctrl_right = false,
++                Key::Alt => self.alt_left = false,
++                Key::ShiftLeft => self.shift_left = false,
++                Key::ShiftRight => self.shift_right = false,
++                Key::MetaLeft => self.meta_left = false,
++                Key::MetaRight => self.meta_right = false,
++                _ => {}
++            }
++            let now_ctrl = self.ctrl_left || self.ctrl_right;
++            let now_alt = self.alt_left;
++            if self.armed {
++                if !now_ctrl || !now_alt {
++                    let clean = !self.tainted;
++                    self.armed = false;
++                    if !now_ctrl && !now_alt {
++                        self.tainted = false;
++                    }
++                    if clean && (lock_configured || relative_active) && !lock_suspended {
++                        return (ChordAction::TempUnlock, true);
++                    }
++                }
++            } else if !now_ctrl && !now_alt {
++                self.tainted = false;
++            }
++            return (ChordAction::None, false);
++        }
++
++        // KeyPress
++        match key {
++            Key::ControlLeft => self.ctrl_left = true,
++            Key::ControlRight => self.ctrl_right = true,
++            Key::Alt => self.alt_left = true,
++            Key::ShiftLeft => self.shift_left = true,
++            Key::ShiftRight => self.shift_right = true,
++            Key::MetaLeft => self.meta_left = true,
++            Key::MetaRight => self.meta_right = true,
++            _ => {}
++        }
++
++        let now_ctrl = self.ctrl_left || self.ctrl_right;
++        let now_alt = self.alt_left;
++        let now_shift = self.shift_left || self.shift_right;
++        let now_meta = self.meta_left || self.meta_right;
++        let active_feature = lock_configured || relative_active;
++
++        if self.armed {
++            if matches!(key, Key::ControlLeft | Key::ControlRight | Key::Alt) {
++                if now_shift || now_meta {
++                    self.tainted = true;
++                }
++                return (ChordAction::None, false);
++            }
++            if key == Key::KeyL && !now_shift && !now_meta && active_feature {
++                self.tainted = true;
++                self.armed = false;
++                self.ctrl_alt_l_down = true;
++                return (ChordAction::DisableLock, true);
++            }
++            self.tainted = true;
++            return (ChordAction::None, false);
++        }
++
++        if active_feature
++            && matches!(key, Key::ControlLeft | Key::ControlRight | Key::Alt)
++            && now_ctrl
++            && now_alt
++            && !now_shift
++            && !now_meta
++            && !self.tainted
++            && !self.is_0x021d_down
++            && !self.alt_gr
++        {
++            self.armed = true;
++        }
++        (ChordAction::None, false)
++    }
++}
++
++pub fn classify_system_hotkey(
++    key: Key,
++    is_press: bool,
++    alt_down: bool,
++    ctrl_down: bool,
++    shift_down: bool,
++    win_down: bool,
++    is_altgr: bool,
++) -> Option<SystemHotkey> {
++    if !is_press || is_altgr || ctrl_down {
++        return None;
++    }
++    match key {
++        Key::Tab if alt_down && !win_down => Some(SystemHotkey::AltTab { shift: shift_down }),
++        Key::Tab if win_down && !alt_down => Some(SystemHotkey::WinTab),
++        Key::KeyD if win_down && !alt_down && !shift_down => Some(SystemHotkey::WinD),
++        _ => None,
++    }
++}
+ 
+ /// Set the relative mouse mode state from Flutter.
+ /// This is called when entering or exiting relative mouse mode.
+-#[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+ pub fn set_relative_mouse_mode_state(active: bool) {
+     RELATIVE_MOUSE_MODE_ACTIVE.store(active, Ordering::SeqCst);
+     // Reset exit shortcut state when mode changes to avoid stale state
+     if !active {
++        #[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+         EXIT_SHORTCUT_KEY_DOWN.store(false, Ordering::SeqCst);
++        if !CURSOR_LOCK_CONFIGURED.load(Ordering::SeqCst) {
++            if let Ok(mut ch) = CHORD_STATE.lock() {
++                ch.reset_chord_flags();
++            }
++        }
+     }
+ }
+ 
++pub fn set_cursor_lock_state(
++    session_id: Option<SessionID>,
++    configured: bool,
++    suspended: bool,
++    relative_active: bool,
++) -> bool {
++    let mut guard = match CURSOR_LOCK_SESSION_ID.lock() {
++        Ok(g) => g,
++        Err(poisoned) => poisoned.into_inner(),
++    };
++
++    if !configured && !relative_active {
++        if let (Some(req_sid), Some(active_sid)) = (session_id, *guard) {
++            if req_sid != active_sid {
++                return false;
++            }
++        }
++        *guard = None;
++        CURSOR_LOCK_CONFIGURED.store(false, Ordering::SeqCst);
++        CURSOR_LOCK_SUSPENDED.store(false, Ordering::SeqCst);
++        RELATIVE_MOUSE_MODE_ACTIVE.store(false, Ordering::SeqCst);
++        #[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos", target_os = "linux")))]
++        EXIT_SHORTCUT_KEY_DOWN.store(false, Ordering::SeqCst);
++        if let Ok(mut ch) = CHORD_STATE.lock() {
++            ch.reset_chord_flags();
++        }
++        return true;
++    }
++
++    if let Some(sid) = session_id {
++        *guard = Some(sid);
++    }
++    CURSOR_LOCK_CONFIGURED.store(configured, Ordering::SeqCst);
++    CURSOR_LOCK_SUSPENDED.store(suspended, Ordering::SeqCst);
++    RELATIVE_MOUSE_MODE_ACTIVE.store(relative_active, Ordering::SeqCst);
++    true
++}
++
++pub fn mark_cursor_lock_emergency_released() {
++    if CURSOR_LOCK_CONFIGURED.load(Ordering::SeqCst) {
++        CURSOR_LOCK_SUSPENDED.store(true, Ordering::SeqCst);
++    }
++    RELATIVE_MOUSE_MODE_ACTIVE.store(false, Ordering::SeqCst);
++    if let Ok(mut ch) = CHORD_STATE.lock() {
++        ch.reset_chord_flags();
++    }
++}
++
++#[allow(dead_code)]
++pub fn is_cursor_lock_configured() -> bool {
++    CURSOR_LOCK_CONFIGURED.load(Ordering::SeqCst)
++}
++
++#[allow(dead_code)]
++pub fn is_cursor_lock_suspended() -> bool {
++    CURSOR_LOCK_SUSPENDED.load(Ordering::SeqCst)
++}
++
++#[allow(dead_code)]
++pub fn is_relative_mouse_mode_active() -> bool {
++    RELATIVE_MOUSE_MODE_ACTIVE.load(Ordering::SeqCst)
++}
++
++pub fn cursor_lock_session_id() -> Option<SessionID> {
++    CURSOR_LOCK_SESSION_ID.lock().ok().and_then(|g| *g)
++}
++
+ #[cfg(feature = "flutter")]
+ #[cfg(not(any(target_os = "android", target_os = "ios")))]
+ static IS_RDEV_ENABLED: AtomicBool = AtomicBool::new(false);
+@@ -300,6 +547,10 @@ pub mod client {
+ 
+                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                 KEYBOARD_HOOKED.store(false, Ordering::SeqCst);
++                if let Ok(mut ch) = CHORD_STATE.lock() {
++                    ch.armed = false;
++                    ch.tainted = false;
++                }
+ 
+                 gs.owner = None;
+                 #[cfg(windows)]
+@@ -566,7 +817,7 @@ fn get_keyboard_mode() -> String {
+ /// - Windows/Linux: Ctrl+Alt (triggered when both are pressed)
+ /// Note: This shortcut is only available in Flutter client. Sciter client does not support relative mouse mode.
+ #[cfg(feature = "flutter")]
+-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
++#[cfg(target_os = "macos")]
+ fn is_exit_relative_mouse_shortcut(key: Key) -> bool {
+     let modifiers = MODIFIERS_STATE.lock().unwrap();
+ 
+@@ -602,23 +853,34 @@ fn is_exit_relative_mouse_shortcut(key: Key) -> bool {
+     }
+ }
+ 
+-/// Notify Flutter to exit relative mouse mode.
++/// Notify Flutter to exit relative mouse mode (macOS Cmd+G).
+ /// Note: This is Flutter-only. Sciter client does not support relative mouse mode.
+ #[cfg(feature = "flutter")]
+-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
++#[cfg(target_os = "macos")]
+ fn notify_exit_relative_mouse_mode() {
+     let session_id = flutter::get_cur_session_id();
+     flutter::push_session_event(&session_id, "exit_relative_mouse_mode", vec![]);
+ }
+ 
+-/// Handle relative mouse mode shortcuts in the rdev grab loop.
+-/// Returns true if the event should be blocked from being sent to the peer.
+ #[cfg(feature = "flutter")]
+ #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
++fn push_cursor_lock_event(event_name: &str) {
++    let target_sid = CURSOR_LOCK_SESSION_ID
++        .lock()
++        .ok()
++        .and_then(|g| *g)
++        .unwrap_or_else(flutter::get_cur_session_id);
++    if let Some(session) = flutter::sessions::get_session_by_session_id(&target_sid) {
++        session
++            .ui_handler
++            .push_event_to(event_name, &([] as [(&str, &str); 0]), &[&target_sid]);
++    }
++}
++
++#[cfg(feature = "flutter")]
++#[cfg(target_os = "macos")]
+ #[inline]
+ fn can_exit_relative_mouse_mode_from_grab_loop() -> bool {
+-    // Only process exit shortcuts when relative mouse mode is actually active.
+-    // This prevents blocking Ctrl+Alt (or Cmd+G) when not in relative mouse mode.
+     if !RELATIVE_MOUSE_MODE_ACTIVE.load(Ordering::SeqCst) {
+         return false;
+     }
+@@ -627,12 +889,10 @@ fn can_exit_relative_mouse_mode_from_grab_loop() -> bool {
+         return false;
+     };
+ 
+-    // Only for remote desktop sessions.
+     if !session.is_default() {
+         return false;
+     }
+ 
+-    // Must have keyboard permission and not be in view-only mode.
+     if !*session.server_keyboard_enabled.read().unwrap() {
+         return false;
+     }
+@@ -641,44 +901,28 @@ fn can_exit_relative_mouse_mode_from_grab_loop() -> bool {
+         return false;
+     }
+ 
+-    // Peer must support relative mouse mode.
+     crate::common::is_support_relative_mouse_mode_num(lc.version)
+ }
+ 
+ #[cfg(feature = "flutter")]
+-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
++#[cfg(target_os = "macos")]
+ #[inline]
+ fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
+     if !KEYBOARD_HOOKED.load(Ordering::SeqCst) {
+         return false;
+     }
+ 
+-    // Determine which key to track for key-up blocking based on platform
+-    #[cfg(target_os = "macos")]
+     let is_tracked_key = key == Key::KeyG;
+-    #[cfg(not(target_os = "macos"))]
+-    let is_tracked_key = key == Key::ControlLeft
+-        || key == Key::ControlRight
+-        || key == Key::Alt
+-        || key == Key::AltGr;
+ 
+-    // Block key up if key down was blocked (to avoid orphan key up event on remote).
+-    // This must be checked before clearing the flag below.
+     if is_tracked_key && !is_press && EXIT_SHORTCUT_KEY_DOWN.swap(false, Ordering::SeqCst) {
+         return true;
+     }
+ 
+-    // Exit relative mouse mode shortcuts:
+-    // - macOS: Cmd+G
+-    // - Windows/Linux: Ctrl+Alt
+-    // Guard it to supported/eligible sessions to avoid blocking the chord unexpectedly.
+     if is_exit_relative_mouse_shortcut(key) {
+         if !can_exit_relative_mouse_mode_from_grab_loop() {
+             return false;
+         }
+         if is_press {
+-            // Only trigger exit on transition from "not pressed" to "pressed".
+-            // This prevents retriggering on OS key-repeat.
+             if !EXIT_SHORTCUT_KEY_DOWN.swap(true, Ordering::SeqCst) {
+                 notify_exit_relative_mouse_mode();
+             }
+@@ -689,6 +933,252 @@ fn should_block_relative_mouse_shortcut(key: Key, is_press: bool) -> bool {
+     false
+ }
+ 
++#[cfg(target_os = "windows")]
++#[inline]
++fn sync_rdev_modifier_state(scan_code: u32, is_press: bool) {
++    match scan_code {
++        0x1D | 0x021D => rdev::set_modifier(Key::ControlLeft, is_press),
++        0xE01D => rdev::set_modifier(Key::ControlRight, is_press),
++        0x2A => rdev::set_modifier(Key::ShiftLeft, is_press),
++        0x36 => rdev::set_modifier(Key::ShiftRight, is_press),
++        0x38 => rdev::set_modifier(Key::Alt, is_press),
++        0xE038 => rdev::set_modifier(Key::AltGr, is_press),
++        0xE05B => rdev::set_modifier(Key::MetaLeft, is_press),
++        0xE05C => rdev::set_modifier(Key::MetaRight, is_press),
++        _ => {}
++    }
++    unsafe {
++        if scan_code == 0x021D {
++            IS_0X021D_DOWN = is_press;
++        }
++    }
++}
++
++#[cfg(target_os = "windows")]
++struct PassthroughInjectGuard;
++
++#[cfg(target_os = "windows")]
++impl Drop for PassthroughInjectGuard {
++    fn drop(&mut self) {
++        PASSTHROUGH_INJECTING.store(false, Ordering::SeqCst);
++    }
++}
++
++#[derive(Debug, Default, Clone, Copy)]
++pub struct WindowsAsyncModifierState {
++    pub lmenu: bool,
++    pub rmenu: bool,
++    pub lctrl: bool,
++    pub rctrl: bool,
++    pub shift: bool,
++    pub lwin: bool,
++    pub rwin: bool,
++}
++
++#[allow(dead_code)]
++pub fn merge_windows_hotkey_modifiers(
++    mod_alt_left: bool,
++    mod_alt_gr: bool,
++    mod_ctrl_left: bool,
++    mod_ctrl_right: bool,
++    mod_shift: bool,
++    mod_meta_left: bool,
++    mod_meta_right: bool,
++    is_0x021d: bool,
++    async_state: WindowsAsyncModifierState,
++) -> (bool, bool, bool, bool, bool, bool) {
++    let mod_ctrl_left_real = mod_ctrl_left && !is_0x021d;
++    let is_altgr = (is_0x021d && (mod_alt_gr || async_state.rmenu))
++        || (!mod_ctrl_left_real && async_state.lctrl && async_state.rmenu && !async_state.lmenu);
++    let alt = mod_alt_left
++        || (mod_alt_gr && !is_0x021d)
++        || async_state.lmenu
++        || (!is_altgr && async_state.rmenu);
++    let ctrl = mod_ctrl_left_real
++        || mod_ctrl_right
++        || (!is_altgr && async_state.lctrl)
++        || async_state.rctrl;
++    let shift = mod_shift || async_state.shift;
++    let meta_l = mod_meta_left || async_state.lwin;
++    let meta_r = mod_meta_right || async_state.rwin;
++    (alt, ctrl, shift, meta_l || meta_r, is_altgr, meta_r)
++}
++
++#[cfg(target_os = "windows")]
++fn try_handle_windows_system_hotkey(
++    event: &Event,
++    key: Key,
++    is_press: bool,
++) -> Option<SystemHotkey> {
++    if !KEYBOARD_HOOKED.load(Ordering::SeqCst) || !is_press {
++        return None;
++    }
++    let (alt_down, ctrl_down, shift_down, win_down, is_altgr, meta_right_down) = {
++        let m = MODIFIERS_STATE.lock().unwrap();
++        let is_0x021d = unsafe { IS_0X021D_DOWN };
++        let async_state = unsafe {
++            use winapi::um::winuser::{
++                GetAsyncKeyState, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_RCONTROL, VK_RMENU,
++                VK_RWIN, VK_SHIFT,
++            };
++            WindowsAsyncModifierState {
++                lmenu: (GetAsyncKeyState(VK_LMENU) as u16 & 0x8000) != 0,
++                rmenu: (GetAsyncKeyState(VK_RMENU) as u16 & 0x8000) != 0,
++                lctrl: (GetAsyncKeyState(VK_LCONTROL) as u16 & 0x8000) != 0,
++                rctrl: (GetAsyncKeyState(VK_RCONTROL) as u16 & 0x8000) != 0,
++                shift: (GetAsyncKeyState(VK_SHIFT) as u16 & 0x8000) != 0,
++                lwin: (GetAsyncKeyState(VK_LWIN) as u16 & 0x8000) != 0,
++                rwin: (GetAsyncKeyState(VK_RWIN) as u16 & 0x8000) != 0,
++            }
++        };
++        merge_windows_hotkey_modifiers(
++            *m.get(&Key::Alt).unwrap_or(&false),
++            *m.get(&Key::AltGr).unwrap_or(&false),
++            *m.get(&Key::ControlLeft).unwrap_or(&false),
++            *m.get(&Key::ControlRight).unwrap_or(&false),
++            *m.get(&Key::ShiftLeft).unwrap_or(&false) || *m.get(&Key::ShiftRight).unwrap_or(&false),
++            *m.get(&Key::MetaLeft).unwrap_or(&false),
++            *m.get(&Key::MetaRight).unwrap_or(&false),
++            is_0x021d,
++            async_state,
++        )
++    };
++    let hotkey = classify_system_hotkey(
++        key,
++        is_press,
++        alt_down,
++        ctrl_down,
++        shift_down,
++        win_down,
++        is_altgr,
++    )?;
++
++    // Determine which modifiers were swallowed in TO_RELEASE so we inject only what OS lacks.
++    let (has_alt, has_lshift, has_rshift, has_lwin, has_rwin) = {
++        let tr = TO_RELEASE.lock().unwrap();
++        (
++            tr.contains_key(&Key::Alt) || tr.contains_key(&Key::AltGr),
++            tr.contains_key(&Key::ShiftLeft),
++            tr.contains_key(&Key::ShiftRight),
++            tr.contains_key(&Key::MetaLeft),
++            tr.contains_key(&Key::MetaRight),
++        )
++    };
++
++    let _ = event;
++    release_remote_keys(&get_keyboard_mode());
++    crate::remoto_input::emergency_release_cursor_lock();
++    #[cfg(feature = "flutter")]
++    push_cursor_lock_event("system_hotkey_unlock");
++
++    if let Ok(mut ch) = CHORD_STATE.lock() {
++        ch.reset_chord_flags();
++    }
++
++    PASSTHROUGH_INJECTING.store(true, Ordering::SeqCst);
++    let _guard = PassthroughInjectGuard;
++    use winapi::um::winuser::{VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RSHIFT, VK_RWIN};
++    match hotkey {
++        SystemHotkey::AltTab { shift } => {
++            if has_alt {
++                crate::platform::windows::send_passthrough_key_down(
++                    VK_LMENU as u16,
++                    false,
++                    REMOTO_PASSTHROUGH_EXTRA_INFO,
++                );
++            }
++            if shift {
++                if has_lshift {
++                    crate::platform::windows::send_passthrough_key_down(
++                        VK_LSHIFT as u16,
++                        false,
++                        REMOTO_PASSTHROUGH_EXTRA_INFO,
++                    );
++                } else if has_rshift {
++                    crate::platform::windows::send_passthrough_key_down(
++                        VK_RSHIFT as u16,
++                        false,
++                        REMOTO_PASSTHROUGH_EXTRA_INFO,
++                    );
++                }
++            }
++        }
++        SystemHotkey::WinTab | SystemHotkey::WinD => {
++            if has_rwin || (meta_right_down && !has_lwin) {
++                crate::platform::windows::send_passthrough_key_down(
++                    VK_RWIN as u16,
++                    true,
++                    REMOTO_PASSTHROUGH_EXTRA_INFO,
++                );
++            } else if has_lwin || win_down {
++                crate::platform::windows::send_passthrough_key_down(
++                    VK_LWIN as u16,
++                    true,
++                    REMOTO_PASSTHROUGH_EXTRA_INFO,
++                );
++            }
++        }
++    }
++    Some(hotkey)
++}
++
++#[cfg(any(target_os = "windows", target_os = "linux"))]
++enum ChordOutcome {
++    PassThrough,
++    EatEvent,
++    Normal,
++}
++
++#[cfg(any(target_os = "windows", target_os = "linux"))]
++fn handle_ctrl_alt_chord(key: Key, is_press: bool, scan_code: u32) -> ChordOutcome {
++    let hooked = KEYBOARD_HOOKED.load(Ordering::SeqCst);
++    let lock_configured = CURSOR_LOCK_CONFIGURED.load(Ordering::SeqCst);
++    let lock_suspended = CURSOR_LOCK_SUSPENDED.load(Ordering::SeqCst);
++    let relative_active = RELATIVE_MOUSE_MODE_ACTIVE.load(Ordering::SeqCst);
++
++    let (action, block_from_remote) = {
++        let mut ch = CHORD_STATE.lock().unwrap();
++        ch.on_key_event(
++            key,
++            is_press,
++            scan_code,
++            lock_configured && hooked,
++            lock_suspended,
++            relative_active && hooked,
++        )
++    };
++
++    match action {
++        ChordAction::TempUnlock => {
++            if hooked {
++                crate::remoto_input::emergency_release_cursor_lock();
++                release_remote_keys(&get_keyboard_mode());
++                if let Ok(mut mods) = MODIFIERS_STATE.lock() {
++                    mods.insert(key, false);
++                }
++                #[cfg(feature = "flutter")]
++                push_cursor_lock_event("temp_unlock_cursor");
++                return ChordOutcome::PassThrough;
++            }
++        }
++        ChordAction::DisableLock => {
++            if hooked {
++                crate::remoto_input::emergency_release_cursor_lock();
++                release_remote_keys(&get_keyboard_mode());
++                #[cfg(feature = "flutter")]
++                push_cursor_lock_event("disable_cursor_lock");
++                return ChordOutcome::EatEvent;
++            }
++        }
++        ChordAction::None => {
++            if block_from_remote && hooked {
++                return ChordOutcome::PassThrough;
++            }
++        }
++    }
++    ChordOutcome::Normal
++}
++
+ fn start_grab_loop() {
+     #[cfg(windows)]
+     client::set_unicode_input_enabled(
+@@ -698,6 +1188,13 @@ fn start_grab_loop() {
+     #[cfg(any(target_os = "windows", target_os = "macos"))]
+     std::thread::spawn(move || {
+         let try_handle_keyboard = move |event: Event, key: Key, is_press: bool| -> Option<Event> {
++            #[cfg(windows)]
++            if PASSTHROUGH_INJECTING.load(Ordering::SeqCst)
++                || event.extra_data == REMOTO_PASSTHROUGH_EXTRA_INFO
++            {
++                return Some(event);
++            }
++
+             #[cfg(windows)]
+             if crate::platform::windows::keyboard::is_unicode_packet(&event) {
+                 // Source 2 sends physical keys asynchronously through Flutter.
+@@ -717,7 +1214,26 @@ fn start_grab_loop() {
+             let _scan_code = event.position_code;
+             let _code = event.platform_code as KeyCode;
+ 
+-            #[cfg(feature = "flutter")]
++            #[cfg(target_os = "windows")]
++            if try_handle_windows_system_hotkey(&event, key, is_press).is_some() {
++                sync_rdev_modifier_state(_scan_code, is_press);
++                return Some(event);
++            }
++
++            #[cfg(target_os = "windows")]
++            match handle_ctrl_alt_chord(key, is_press, _scan_code) {
++                ChordOutcome::EatEvent => {
++                    sync_rdev_modifier_state(_scan_code, is_press);
++                    return None;
++                }
++                ChordOutcome::PassThrough => {
++                    sync_rdev_modifier_state(_scan_code, is_press);
++                    return Some(event);
++                }
++                ChordOutcome::Normal => {}
++            }
++
++            #[cfg(all(feature = "flutter", target_os = "macos"))]
+             if should_block_relative_mouse_shortcut(key, is_press) {
+                 return None;
+             }
+@@ -734,26 +1250,7 @@ fn start_grab_loop() {
+             };
+ 
+             #[cfg(target_os = "windows")]
+-            match _scan_code {
+-                0x1D | 0x021D => rdev::set_modifier(Key::ControlLeft, is_press),
+-                0xE01D => rdev::set_modifier(Key::ControlRight, is_press),
+-                0x2A => rdev::set_modifier(Key::ShiftLeft, is_press),
+-                0x36 => rdev::set_modifier(Key::ShiftRight, is_press),
+-                0x38 => rdev::set_modifier(Key::Alt, is_press),
+-                // Right Alt
+-                0xE038 => rdev::set_modifier(Key::AltGr, is_press),
+-                0xE05B => rdev::set_modifier(Key::MetaLeft, is_press),
+-                0xE05C => rdev::set_modifier(Key::MetaRight, is_press),
+-                _ => {}
+-            }
+-
+-            #[cfg(target_os = "windows")]
+-            unsafe {
+-                // AltGr
+-                if _scan_code == 0x021D {
+-                    IS_0X021D_DOWN = is_press;
+-                }
+-            }
++            sync_rdev_modifier_state(_scan_code, is_press);
+ 
+             #[cfg(target_os = "macos")]
+             unsafe {
+@@ -785,9 +1282,10 @@ fn start_grab_loop() {
+             if let Key::Unknown(keycode) = key {
+                 log::error!("rdev get unknown key, keycode is {:?}", keycode);
+             } else {
+-                #[cfg(feature = "flutter")]
+-                if should_block_relative_mouse_shortcut(key, is_press) {
+-                    return None;
++                match handle_ctrl_alt_chord(key, is_press, event.position_code) {
++                    ChordOutcome::EatEvent => return None,
++                    ChordOutcome::PassThrough => return Some(event),
++                    ChordOutcome::Normal => {}
+                 }
+                 client::process_event(&get_keyboard_mode(), &event, None);
+             }
+@@ -1785,7 +2283,11 @@ impl UnicodePacket {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::UnicodePacket;
++    use super::{
++        classify_system_hotkey, merge_windows_hotkey_modifiers, ChordAction, ChordStateMachine,
++        SystemHotkey, UnicodePacket, WindowsAsyncModifierState,
++    };
++    use rdev::Key;
+ 
+     #[test]
+     fn unicode_packets_preserve_bmp_and_surrogate_pairs() {
+@@ -1807,4 +2309,151 @@ mod tests {
+         assert_eq!(decoder.decode(u32::from(b'A')).unwrap().unwrap().seq(), "A");
+         assert_eq!(decoder.decode(u32::from(b'B')).unwrap().unwrap().seq(), "B");
+     }
++
++    #[test]
++    fn chord_clean_ctrl_alt_release_triggers_temp_unlock_only_when_active_and_unsuspended() {
++        let mut sm = ChordStateMachine::default();
++
++        // Not active -> no unlock
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x1D, false, false, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, false, false, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, false, 0x38, false, false, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x1D, false, false, false), (ChordAction::None, false));
++
++        // Active & unsuspended -> clean Ctrl+Alt release triggers TempUnlock
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x1D, true, false, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, true, false, false), (ChordAction::None, false));
++        // OS repeat of Alt does not taint
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, true, false, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, false, 0x38, true, false, false), (ChordAction::TempUnlock, true));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x1D, true, false, false), (ChordAction::None, false));
++
++        // Already suspended -> clean Ctrl+Alt does not re-emit TempUnlock
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x1D, true, true, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, true, true, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, false, 0x38, true, true, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x1D, true, true, false), (ChordAction::None, false));
++    }
++
++    #[test]
++    fn chord_ctrl_alt_l_disables_lock_even_when_suspended() {
++        let mut sm = ChordStateMachine::default();
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x1D, true, true, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, true, true, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::KeyL, true, 0x26, true, true, false), (ChordAction::DisableLock, true));
++        // Matching L release is blocked from remote
++        assert_eq!(sm.on_key_event(Key::KeyL, false, 0x26, true, true, false), (ChordAction::None, true));
++        // Modifier releases do not fire TempUnlock after DisableLock
++        assert_eq!(sm.on_key_event(Key::Alt, false, 0x38, false, false, false), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x1D, false, false, false), (ChordAction::None, false));
++    }
++
++    #[test]
++    fn chord_tainted_by_shift_or_del_or_altgr_does_not_temp_unlock() {
++        let mut sm = ChordStateMachine::default();
++
++        // Ctrl+Alt+Shift+P
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x1D, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ShiftLeft, true, 0x2A, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::KeyP, true, 0x19, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::KeyP, false, 0x19, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ShiftLeft, false, 0x2A, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, false, 0x38, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x1D, true, false, true), (ChordAction::None, false));
++
++        // Ctrl+Alt+Delete
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x1D, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, true, 0x38, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Delete, true, 0xE053, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Delete, false, 0xE053, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::Alt, false, 0x38, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x1D, true, false, true), (ChordAction::None, false));
++
++        // AltGr (0x021D synthetic CtrlLeft + Key::AltGr) must never arm or trigger TempUnlock
++        assert_eq!(sm.on_key_event(Key::ControlLeft, true, 0x021D, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::AltGr, true, 0xE038, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::AltGr, false, 0xE038, true, false, true), (ChordAction::None, false));
++        assert_eq!(sm.on_key_event(Key::ControlLeft, false, 0x021D, true, false, true), (ChordAction::None, false));
++    }
++
++    #[test]
++    fn system_hotkey_classification_matches_and_excludes_ctrl_and_altgr() {
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, true, false, false, false, false),
++            Some(SystemHotkey::AltTab { shift: false })
++        );
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, true, false, true, false, false),
++            Some(SystemHotkey::AltTab { shift: true })
++        );
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, false, false, false, true, false),
++            Some(SystemHotkey::WinTab)
++        );
++        assert_eq!(
++            classify_system_hotkey(Key::KeyD, true, false, false, false, true, false),
++            Some(SystemHotkey::WinD)
++        );
++        // Negative cases
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, true, true, false, false, false),
++            None
++        );
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, true, false, false, false, true),
++            None
++        );
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, false, true, false, false, false, false),
++            None
++        );
++    }
++
++    #[test]
++    fn windows_hotkey_modifier_merge_handles_multitap_alt_tab_and_excludes_altgr() {
++        // Multi-tap Alt+Tab: MODIFIERS_STATE cleared after tap #1, but OS async key state still shows VK_LMENU (+ VK_SHIFT)
++        let (alt, ctrl, shift, win, is_altgr, _) = merge_windows_hotkey_modifiers(
++            false,
++            false,
++            false,
++            false,
++            false,
++            false,
++            false,
++            false,
++            WindowsAsyncModifierState {
++                lmenu: true,
++                shift: true,
++                ..Default::default()
++            },
++        );
++        assert!(alt && shift && !ctrl && !win && !is_altgr);
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, alt, ctrl, shift, win, is_altgr),
++            Some(SystemHotkey::AltTab { shift: true })
++        );
++
++        // AltGr via async VK_LCONTROL + VK_RMENU (without VK_LMENU) must not trigger Alt+Tab
++        let (alt2, ctrl2, shift2, win2, is_altgr2, _) = merge_windows_hotkey_modifiers(
++            false,
++            false,
++            false,
++            false,
++            false,
++            false,
++            false,
++            false,
++            WindowsAsyncModifierState {
++                lctrl: true,
++                rmenu: true,
++                ..Default::default()
++            },
++        );
++        assert!(is_altgr2);
++        assert_eq!(
++            classify_system_hotkey(Key::Tab, true, alt2, ctrl2, shift2, win2, is_altgr2),
++            None
++        );
++    }
+ }
 diff --git a/src/lang.rs b/src/lang.rs
 index 0f03b26..01e49d9 100644
 --- a/src/lang.rs
@@ -5996,19 +9578,20 @@ index 0f03b26..01e49d9 100644
 +    }
  }
 diff --git a/src/lib.rs b/src/lib.rs
-index f6e48a1..be723b1 100644
+index f6e48a1..9cd6a11 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -78,3 +78,7 @@ pub mod privacy_mode;
+@@ -78,3 +78,8 @@ pub mod privacy_mode;
  pub mod virtual_display_manager;
  
  mod kcp_stream;
++pub mod remoto_input;
 +pub mod remoto_lifecycle;
 +pub mod remoto_privacy;
 +pub mod remoto_superscreen;
 +pub mod remoto_updater_service;
 diff --git a/src/platform/windows.rs b/src/platform/windows.rs
-index ade1629..82ace45 100644
+index ade1629..00b308f 100644
 --- a/src/platform/windows.rs
 +++ b/src/platform/windows.rs
 @@ -695,6 +695,9 @@ async fn run_service(_arguments: Vec<OsString>) -> ResultType<()> {
@@ -6105,7 +9688,30 @@ index ade1629..82ace45 100644
  }
  
  async fn launch_server(session_id: DWORD, close_first: bool) -> ResultType<HANDLE> {
-@@ -3465,8 +3520,6 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
+@@ -2422,6 +2477,22 @@ pub fn get_win_key_state() -> bool {
+     unsafe { is_win_down() == TRUE }
+ }
+ 
++/// Synthesize a local key-down event tagged with `extra_info` so the low-level
++/// keyboard hook (`rdev::grab`) passes it directly to Windows without re-intercepting.
++pub fn send_passthrough_key_down(vk: u16, extended: bool, extra_info: usize) -> bool {
++    unsafe {
++        let mut input: INPUT = std::mem::zeroed();
++        input.type_ = INPUT_KEYBOARD;
++        let ki = input.u.ki_mut();
++        ki.wVk = vk;
++        ki.wScan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16;
++        ki.dwFlags = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
++        ki.time = 0;
++        ki.dwExtraInfo = extra_info;
++        SendInput(1, &mut input, std::mem::size_of::<INPUT>() as i32) == 1
++    }
++}
++
+ pub fn quit_gui() {
+     std::process::exit(0);
+     // unsafe { PostQuitMessage(0) }; // some how not work
+@@ -3465,8 +3536,6 @@ fn get_install_service_commands(path: &str, exe: &str) -> ResultType<InstallComm
          "
  chcp 65001
  taskkill /F /IM {app_name}.exe{filter}
@@ -6114,7 +9720,7 @@ index ade1629..82ace45 100644
  {import_config}
  {create_service}
      ",
-@@ -4153,7 +4206,7 @@ fn run_after_run_cmds(silent: bool) {
+@@ -4153,7 +4222,7 @@ fn run_after_run_cmds(silent: bool) {
      if !silent {
          log::debug!("Spawn new window");
          allow_err!(std::process::Command::new("cmd")
@@ -7461,6 +11067,19 @@ index aa4344d..9bebb56 100644
              || self.require_2fa.is_none()
              || self.from_switch
              || !hbb_common::config::Config::get_bool_option(
+diff --git a/src/server/input_service.rs b/src/server/input_service.rs
+index 1608ecc..c43aa14 100644
+--- a/src/server/input_service.rs
++++ b/src/server/input_service.rs
+@@ -369,7 +369,7 @@ fn run_pos(sp: EmptyExtraFieldService, state: &mut StatePos) -> ResultType<()> {
+         let exclude = {
+             let now = get_time();
+             let lock = LATEST_PEER_INPUT_CURSOR.lock().unwrap();
+-            if now - lock.time < 300 {
++            if now - lock.time < 300 && !is_relative_mouse_active(lock.conn) {
+                 lock.conn
+             } else {
+                 0
 diff --git a/src/server/video_qos.rs b/src/server/video_qos.rs
 index 96ffa63..2ff1067 100644
 --- a/src/server/video_qos.rs
@@ -7769,7 +11388,7 @@ index 50e2de0..cd5bd8f 100644
 +    }
 +}
 diff --git a/src/ui_cm_interface.rs b/src/ui_cm_interface.rs
-index 64e1370..6dd3460 100644
+index 64e1370..1815aad 100644
 --- a/src/ui_cm_interface.rs
 +++ b/src/ui_cm_interface.rs
 @@ -36,14 +36,12 @@ use serde_derive::Serialize;
@@ -8441,7 +12060,57 @@ index 64e1370..6dd3460 100644
      // in case of std::process::exit not work
      log::info!("quit cm");
      CLIENTS.write().unwrap().clear();
-@@ -1911,4 +2180,303 @@ mod tests {
+@@ -1844,7 +2113,6 @@ mod tests {
+     use crate::ipc::Data;
+     use base::message_proto::{FileDirectory, Message};
+     use hbb_common::tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
+-    use std::fs;
+ 
+     #[test]
+     #[cfg(not(any(target_os = "ios")))]
+@@ -1853,9 +2121,9 @@ mod tests {
+         rt.block_on(async {
+             let (tx, mut rx) = unbounded_channel();
+             let dir = std::env::temp_dir().join("rustdesk_read_all_test");
+-            let _ = fs::remove_dir_all(&dir);
+-            fs::create_dir_all(&dir).unwrap();
+-            fs::write(dir.join("test.txt"), b"hello").unwrap();
++            let _ = std::fs::remove_dir_all(&dir);
++            std::fs::create_dir_all(&dir).unwrap();
++            std::fs::write(dir.join("test.txt"), b"hello").unwrap();
+ 
+             let path_str = dir.to_string_lossy().to_string();
+             super::read_all_files(path_str.clone(), false, 1, 2, &tx).await;
+@@ -1868,7 +2136,7 @@ mod tests {
+                 }
+                 _ => panic!("unexpected data"),
+             }
+-            let _ = fs::remove_dir_all(&dir);
++            let _ = std::fs::remove_dir_all(&dir);
+         });
+     }
+ 
+@@ -1879,8 +2147,8 @@ mod tests {
+         rt.block_on(async {
+             let (tx, mut rx) = unbounded_channel();
+             let dir = std::env::temp_dir().join("rustdesk_read_dir_test");
+-            let _ = fs::remove_dir_all(&dir);
+-            fs::create_dir_all(&dir).unwrap();
++            let _ = std::fs::remove_dir_all(&dir);
++            std::fs::create_dir_all(&dir).unwrap();
+ 
+             super::read_dir(&dir.to_string_lossy(), false, &tx).await;
+ 
+@@ -1896,7 +2164,7 @@ mod tests {
+                 }
+                 _ => panic!("unexpected data"),
+             }
+-            let _ = fs::remove_dir_all(&dir);
++            let _ = std::fs::remove_dir_all(&dir);
+ 
+             super::read_dir(&dir.to_string_lossy(), false, &tx).await;
+ 
+@@ -1911,4 +2179,303 @@ mod tests {
              }
          });
      }
@@ -8521,8 +12190,8 @@ index 64e1370..6dd3460 100644
 +                "rustdesk_cm_write_block_test_{}",
 +                std::process::id()
 +            ));
-+            let _ = fs::remove_dir_all(&dir);
-+            fs::create_dir_all(&dir).unwrap();
++            let _ = std::fs::remove_dir_all(&dir);
++            std::fs::create_dir_all(&dir).unwrap();
 +
 +            let mut write_jobs = Vec::new();
 +            let mut read_jobs = Vec::new();
@@ -8575,9 +12244,9 @@ index 64e1370..6dd3460 100644
 +            )
 +            .await;
 +
-+            assert_eq!(fs::read(dir.join("sample.bin")).unwrap(), b"hello-world");
++            assert_eq!(std::fs::read(dir.join("sample.bin")).unwrap(), b"hello-world");
 +            assert!(rx.try_recv().is_ok());
-+            let _ = fs::remove_dir_all(&dir);
++            let _ = std::fs::remove_dir_all(&dir);
 +        });
 +    }
 +
@@ -8596,10 +12265,10 @@ index 64e1370..6dd3460 100644
 +                "rustdesk_cm_pause_test_{}",
 +                std::process::id()
 +            ));
-+            let _ = fs::remove_dir_all(&dir);
-+            fs::create_dir_all(&dir).unwrap();
++            let _ = std::fs::remove_dir_all(&dir);
++            std::fs::create_dir_all(&dir).unwrap();
 +            let file_path = dir.join("payload.bin");
-+            fs::write(&file_path, vec![0x5a; 4096]).unwrap();
++            std::fs::write(&file_path, vec![0x5a; 4096]).unwrap();
 +
 +            let job = fs::TransferJob::new_read(
 +                88,
@@ -8641,7 +12310,7 @@ index 64e1370..6dd3460 100644
 +
 +            // Verify empty-file completion resets paused=false.
 +            let empty_path = dir.join("empty.bin");
-+            fs::write(&empty_path, b"").unwrap();
++            std::fs::write(&empty_path, b"").unwrap();
 +            let eof_job = fs::TransferJob::new_read(
 +                89,
 +                fs::JobType::Generic,
@@ -8667,7 +12336,7 @@ index 64e1370..6dd3460 100644
 +            assert!(jobs_eof.is_empty());
 +            assert!(!paused.load(Ordering::Relaxed));
 +
-+            let _ = fs::remove_dir_all(&dir);
++            let _ = std::fs::remove_dir_all(&dir);
 +        });
 +    }
 +
@@ -8686,10 +12355,10 @@ index 64e1370..6dd3460 100644
 +                "rustdesk_cm_eof_fifo_test_{}",
 +                std::process::id()
 +            ));
-+            let _ = fs::remove_dir_all(&dir);
-+            fs::create_dir_all(&dir).unwrap();
++            let _ = std::fs::remove_dir_all(&dir);
++            std::fs::create_dir_all(&dir).unwrap();
 +            let file_path = dir.join("fifo.bin");
-+            fs::write(&file_path, vec![0x42; 8192]).unwrap();
++            std::fs::write(&file_path, vec![0x42; 8192]).unwrap();
 +
 +            // Pre-populate tx_blocks with pending blocks (leaving > CM_BLOCK_EOF_HEADROOM free).
 +            for seq in 0..3 {
@@ -8741,7 +12410,7 @@ index 64e1370..6dd3460 100644
 +                .iter()
 +                .all(|d| matches!(d, Data::FileBlockFromCM { .. })));
 +
-+            let _ = fs::remove_dir_all(&dir);
++            let _ = std::fs::remove_dir_all(&dir);
 +        });
 +    }
  }
