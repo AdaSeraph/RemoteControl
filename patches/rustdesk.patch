@@ -887,7 +887,7 @@ index 6440e55..cec71bb 100644
            );
    }
 diff --git a/flutter/lib/desktop/pages/remote_page.dart b/flutter/lib/desktop/pages/remote_page.dart
-index 15a6ce6..82508c2 100644
+index 15a6ce6..1b7953d 100644
 --- a/flutter/lib/desktop/pages/remote_page.dart
 +++ b/flutter/lib/desktop/pages/remote_page.dart
 @@ -15,6 +15,7 @@ import '../../common.dart';
@@ -1057,7 +1057,7 @@ index 15a6ce6..82508c2 100644
      super.dispose();
      debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
  
-@@ -783,15 +848,19 @@ class _RemotePageState extends State<RemotePage>
+@@ -783,9 +848,10 @@ class _RemotePageState extends State<RemotePage>
                        }
                      }(),
                // Use Overlay to enable rebuild every time on menu button click.
@@ -1069,23 +1069,9 @@ index 15a6ce6..82508c2 100644
 +              Obx(() => (_ffi.inputModel.isActivelyLocked &&
 +                      _ffi.inputModel.relativeMouseMode.value)
                    ? const Offstage()
--                  : _ffi.ffiModel.pi.isSet.isTrue
--                      ? Overlay(initialEntries: [
--                          OverlayEntry(builder: remoteToolbar)
--                        ])
--                      : remoteToolbar(context)),
-+                  : MouseRegion(
-+                      cursor: MouseCursor.defer,
-+                      child: _ffi.ffiModel.pi.isSet.isTrue
-+                          ? Overlay(initialEntries: [
-+                              OverlayEntry(builder: remoteToolbar)
-+                            ])
-+                          : remoteToolbar(context),
-+                    )),
-               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
-             ],
-           ),
-@@ -852,6 +921,7 @@ class _RemotePageState extends State<RemotePage>
+                   : _ffi.ffiModel.pi.isSet.isTrue
+                       ? Overlay(initialEntries: [
+@@ -852,6 +918,7 @@ class _RemotePageState extends State<RemotePage>
  
      _cursorOverImage.value = true;
      _firstEnterImage.value = true;
@@ -1093,7 +1079,7 @@ index 15a6ce6..82508c2 100644
      if (_onEnterOrLeaveImage4Toolbar != null) {
        try {
          _onEnterOrLeaveImage4Toolbar!(true);
-@@ -891,6 +961,9 @@ class _RemotePageState extends State<RemotePage>
+@@ -891,6 +958,9 @@ class _RemotePageState extends State<RemotePage>
  
      _cursorOverImage.value = false;
      _firstEnterImage.value = false;
@@ -1103,7 +1089,7 @@ index 15a6ce6..82508c2 100644
      if (_onEnterOrLeaveImage4Toolbar != null) {
        try {
          _onEnterOrLeaveImage4Toolbar!(false);
-@@ -967,42 +1040,54 @@ class _RemotePageState extends State<RemotePage>
+@@ -967,42 +1037,54 @@ class _RemotePageState extends State<RemotePage>
          onExit: (evt) {
            if (!isWeb) bind.hostStopSystemKeyPropagate(stopped: true);
          },
@@ -1189,7 +1175,7 @@ index 15a6ce6..82508c2 100644
      }
      paints.add(
        Positioned(
-@@ -1027,12 +1112,14 @@ class _RemotePageState extends State<RemotePage>
+@@ -1027,12 +1109,14 @@ class _RemotePageState extends State<RemotePage>
  class _ViewStyleUpdater extends StatefulWidget {
    final CanvasModel canvasModel;
    final InputModel inputModel;
@@ -1204,7 +1190,7 @@ index 15a6ce6..82508c2 100644
      required this.child,
    }) : super(key: key);
  
-@@ -1042,12 +1129,17 @@ class _ViewStyleUpdater extends StatefulWidget {
+@@ -1042,12 +1126,17 @@ class _ViewStyleUpdater extends StatefulWidget {
  
  class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
    Size? _lastSize;
@@ -1223,7 +1209,7 @@ index 15a6ce6..82508c2 100644
      return LayoutBuilder(
        builder: (context, constraints) {
          final maxWidth = constraints.maxWidth;
-@@ -1057,20 +1149,29 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
+@@ -1057,20 +1146,29 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
            return widget.child;
          }
          final newSize = Size(maxWidth, maxHeight);
@@ -1256,7 +1242,7 @@ index 15a6ce6..82508c2 100644
                }
              });
            }
-@@ -1136,29 +1237,47 @@ class _ImagePaintState extends State<ImagePaint> {
+@@ -1136,29 +1234,47 @@ class _ImagePaintState extends State<ImagePaint> {
              }
            }
  

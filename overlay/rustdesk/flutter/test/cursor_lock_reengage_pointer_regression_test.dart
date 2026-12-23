@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart' hide Display;
@@ -219,5 +221,86 @@ void main() {
         .where((p) => p['type'] == kMouseEventTypeDown || p['type'] == kMouseEventTypeUp)
         .toList();
     expect(buttonEvents, isEmpty);
+  });
+
+  testWidgets(
+      'full-screen toolbar Overlay must pass pointer events through to remote canvas (no opaque MouseRegion wrapper)',
+      (tester) async {
+    int canvasDowns = 0;
+    int canvasHovers = 0;
+    int toolbarTaps = 0;
+
+    Widget buildScene({required bool wrapOverlayInOpaqueMouseRegion}) {
+      Widget overlay = Overlay(
+        initialEntries: [
+          OverlayEntry(
+            builder: (_) => Stack(
+              fit: StackFit.expand,
+              children: [
+                const IgnorePointer(child: SizedBox.expand()),
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: MouseRegion(
+                    cursor: MouseCursor.defer,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => toolbarTaps++,
+                      child: const SizedBox(width: 80, height: 14),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+      if (wrapOverlayInOpaqueMouseRegion) {
+        overlay = MouseRegion(
+          cursor: MouseCursor.defer,
+          child: overlay,
+        );
+      }
+      return MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: Stack(
+            children: [
+              Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) => canvasDowns++,
+                onPointerHover: (_) => canvasHovers++,
+                child: const SizedBox.expand(),
+              ),
+              overlay,
+            ],
+          ),
+        ),
+      );
+    }
+
+    // Broken v3.2.6 pattern: MouseRegion(opaque default) around full-screen Overlay swallows all input.
+    await tester.pumpWidget(buildScene(wrapOverlayInOpaqueMouseRegion: true));
+    await tester.tapAt(const ui.Offset(400, 300));
+    expect(canvasDowns, 0);
+
+    // Fixed pattern: Overlay passes empty-area events straight through to the canvas while toolbar stays clickable.
+    await tester.pumpWidget(buildScene(wrapOverlayInOpaqueMouseRegion: false));
+    final gesture = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await gesture.addPointer(location: const ui.Offset(400, 300));
+    await gesture.moveTo(const ui.Offset(420, 310));
+    await tester.tapAt(const ui.Offset(400, 300));
+    await tester.tapAt(const ui.Offset(400, 7));
+    expect(canvasHovers, greaterThan(0));
+    expect(canvasDowns, 1);
+    expect(toolbarTaps, 1);
+
+    // Source guard: remote_page.dart must not wrap the toolbar Overlay in a MouseRegion.
+    final src = File('lib/desktop/pages/remote_page.dart').readAsStringSync();
+    expect(
+      RegExp(r'MouseRegion\s*\([^)]*Overlay\s*\(').hasMatch(src),
+      isFalse,
+      reason: 'remote_page.dart must not wrap full-screen toolbar Overlay in MouseRegion',
+    );
   });
 }
